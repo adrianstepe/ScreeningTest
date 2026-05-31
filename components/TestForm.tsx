@@ -22,14 +22,6 @@ function insertAtCursor(textarea: HTMLTextAreaElement | null, snippet: string) {
   textarea.selectionStart = textarea.selectionEnd = start + snippet.length;
 }
 
-function timestamp(audio: HTMLAudioElement | null) {
-  const seconds = Math.floor(audio?.currentTime || 0);
-  const hh = String(Math.floor(seconds / 3600)).padStart(2, "0");
-  const mm = String(Math.floor((seconds % 3600) / 60)).padStart(2, "0");
-  const ss = String(seconds % 60).padStart(2, "0");
-  return `[${hh}:${mm}:${ss}] `;
-}
-
 const speedMin = 0.25;
 const speedMax = 2;
 const speedStep = 0.25;
@@ -82,9 +74,14 @@ function AudioPlayer({
           </output>
         </div>
         <div className="speed-ticks" aria-hidden="true">
-          {speedTicks.map((option) => (
-            <span key={option}>{speedLabel(option)}</span>
-          ))}
+          {speedTicks.map((option) => {
+            const tickPosition = ((option - speedMin) / (speedMax - speedMin)) * 100;
+            return (
+              <span key={option} style={{ left: `${tickPosition}%` }}>
+                {speedLabel(option)}
+              </span>
+            );
+          })}
         </div>
         <input
           id={`${id}-slider`}
@@ -213,9 +210,6 @@ export function TestForm({ token, name, partADraft, partBDraft }: Props) {
           <button type="button" className="button" onClick={() => helper("[unclear: ?] ", "a")}>
             [unclear: ?]
           </button>
-          <button type="button" className="button" onClick={() => helper(timestamp(audioARef.current), "a")}>
-            timestamp
-          </button>
         </div>
         <textarea
           ref={partARef}
@@ -238,9 +232,6 @@ export function TestForm({ token, name, partADraft, partBDraft }: Props) {
               {item.trim()}
             </button>
           ))}
-          <button type="button" className="button" onClick={() => helper(timestamp(audioBRef.current), "b")}>
-            timestamp
-          </button>
         </div>
         <textarea
           ref={partBRef}
