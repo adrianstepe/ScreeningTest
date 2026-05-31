@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useTransition } from "react";
-import type { RefObject } from "react";
+import type { CSSProperties, RefObject } from "react";
 import { submitCandidate } from "@/app/actions";
 
 type Props = {
@@ -30,10 +30,14 @@ function timestamp(audio: HTMLAudioElement | null) {
   return `[${hh}:${mm}:${ss}] `;
 }
 
-const speedOptions = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const speedMin = 0.25;
+const speedMax = 2;
+const speedStep = 0.25;
+const speedTicks = [0.25, 0.5, 1, 1.5, 2];
 
 function speedLabel(speed: number) {
-  return `${speed}x`;
+  const precision = speed % 1 === 0 || speed % 0.5 === 0 ? 1 : 2;
+  return `${speed.toFixed(precision)}x`;
 }
 
 function AudioPlayer({
@@ -50,9 +54,12 @@ function AudioPlayer({
   const [speed, setSpeed] = useState(1);
 
   function updateSpeed(nextValue: number) {
-    setSpeed(nextValue);
-    if (audioRef.current) audioRef.current.playbackRate = nextValue;
+    const roundedValue = Math.round(nextValue * 100) / 100;
+    setSpeed(roundedValue);
+    if (audioRef.current) audioRef.current.playbackRate = roundedValue;
   }
+
+  const progress = ((speed - speedMin) / (speedMax - speedMin)) * 100;
 
   return (
     <div className="audio-tools">
@@ -66,22 +73,32 @@ function AudioPlayer({
         }}
       />
       <div className="speed-control" aria-label={`${partLabel} playback speed`}>
-        <span className="speed-label" id={id}>
-          Speed
-        </span>
-        <div className="speed-options" role="group" aria-labelledby={id}>
-          {speedOptions.map((option) => (
-            <button
-              key={option}
-              type="button"
-              className={option === speed ? "speed-button selected" : "speed-button"}
-              aria-pressed={option === speed}
-              onClick={() => updateSpeed(option)}
-            >
-              {speedLabel(option)}
-            </button>
+        <div className="speed-heading">
+          <span className="speed-label" id={id}>
+            Playback speed
+          </span>
+          <output className="speed-value" htmlFor={`${id}-slider`}>
+            {speedLabel(speed)}
+          </output>
+        </div>
+        <div className="speed-ticks" aria-hidden="true">
+          {speedTicks.map((option) => (
+            <span key={option}>{speedLabel(option)}</span>
           ))}
         </div>
+        <input
+          id={`${id}-slider`}
+          className="speed-slider"
+          type="range"
+          min={speedMin}
+          max={speedMax}
+          step={speedStep}
+          value={speed}
+          aria-labelledby={id}
+          aria-valuetext={speedLabel(speed)}
+          style={{ "--speed-progress": `${progress}%` } as CSSProperties}
+          onChange={(event) => updateSpeed(Number(event.target.value))}
+        />
       </div>
     </div>
   );
