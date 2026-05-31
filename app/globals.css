@@ -87,6 +87,11 @@ select {
   justify-content: space-between;
   align-items: flex-start;
   gap: 16px;
+  min-width: 0;
+}
+
+.spread > .button {
+  flex: none;
 }
 
 .muted {
@@ -183,13 +188,78 @@ textarea {
   resize: vertical;
 }
 
+.table-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
 table {
   width: 100%;
   border-collapse: collapse;
   background: #fff;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  overflow: hidden;
+}
+
+.candidate-table {
+  table-layout: fixed;
+  min-width: 1560px;
+  border: 0;
+}
+
+.candidate-table .col-name {
+  width: 120px;
+}
+
+.candidate-table .col-email {
+  width: 190px;
+}
+
+.candidate-table .col-status {
+  width: 115px;
+}
+
+.candidate-table .col-dates {
+  width: 185px;
+}
+
+.candidate-table .col-score {
+  width: 105px;
+}
+
+.candidate-table .col-baseline {
+  width: 145px;
+}
+
+.candidate-table .col-speaker {
+  width: 105px;
+}
+
+.candidate-table .col-suggested {
+  width: 145px;
+}
+
+.candidate-table .col-formatting {
+  width: 90px;
+}
+
+.candidate-table .col-red-flags {
+  width: 210px;
+}
+
+.candidate-table .col-decision {
+  width: 95px;
+}
+
+.candidate-table .col-notes {
+  width: 180px;
+}
+
+.candidate-table .col-actions {
+  width: 150px;
 }
 
 th,
@@ -198,11 +268,50 @@ td {
   padding: 10px;
   text-align: left;
   vertical-align: top;
+  overflow-wrap: anywhere;
 }
 
 th {
   background: #eef2f6;
   font-size: 13px;
+}
+
+.candidate-table th,
+.candidate-table td {
+  white-space: normal;
+}
+
+.clamped-cell {
+  display: -webkit-box;
+  max-height: 4.4em;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+.actions-cell {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  background: #fff;
+  box-shadow: -1px 0 0 var(--line);
+  overflow-wrap: normal;
+  white-space: normal;
+}
+
+th.actions-cell {
+  z-index: 2;
+  background: #eef2f6;
+}
+
+.action-stack {
+  display: grid;
+  gap: 8px;
+}
+
+.action-stack .button {
+  width: 100%;
 }
 
 audio {
@@ -563,9 +672,8 @@ audio {
     display: grid;
   }
 
-  table {
-    display: block;
-    overflow-x: auto;
+  .table-scroll {
+    margin-inline: -1px;
   }
 
   .speed-control {
