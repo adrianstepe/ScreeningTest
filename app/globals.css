@@ -216,9 +216,13 @@ audio {
 
 .speed-control {
   display: grid;
-  gap: 18px;
-  max-width: 100%;
-  padding: 18px 0 4px;
+  align-self: start;
+  width: min(100%, max(280px, 25%));
+  gap: 10px;
+  background: #f9fafb;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 14px 14px;
 }
 
 .speed-heading {
@@ -231,17 +235,23 @@ audio {
 .speed-label,
 .speed-value {
   color: var(--ink);
-  font-size: clamp(22px, 3vw, 34px);
+  font-size: 13px;
   font-weight: 600;
-  line-height: 1.1;
+  line-height: 1.2;
+}
+
+.speed-value {
+  color: var(--accent-dark);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
 }
 
 .speed-ticks {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
-  gap: 8px;
+  gap: 4px;
   color: var(--muted);
-  font-size: clamp(15px, 2vw, 22px);
+  font-size: 11px;
   font-weight: 500;
   line-height: 1;
   text-align: center;
@@ -262,19 +272,19 @@ audio {
   border: 0;
   border-radius: 999px;
   cursor: pointer;
-  height: 8px;
+  height: 6px;
   padding: 0;
 }
 
 .speed-slider:focus-visible {
   outline: 3px solid rgba(96, 165, 250, 0.35);
-  outline-offset: 8px;
+  outline-offset: 4px;
 }
 
 .speed-slider::-webkit-slider-thumb {
   appearance: none;
-  width: 34px;
-  height: 34px;
+  width: 24px;
+  height: 24px;
   border: 0;
   border-radius: 50%;
   background: var(--accent-light);
@@ -284,18 +294,18 @@ audio {
 .speed-slider::-moz-range-track {
   background: transparent;
   border: 0;
-  height: 8px;
+  height: 6px;
 }
 
 .speed-slider::-moz-range-progress {
   background: var(--accent-light);
   border-radius: 999px;
-  height: 8px;
+  height: 6px;
 }
 
 .speed-slider::-moz-range-thumb {
-  width: 34px;
-  height: 34px;
+  width: 24px;
+  height: 24px;
   border: 0;
   border-radius: 50%;
   background: var(--accent-light);
@@ -575,6 +585,10 @@ audio {
   table {
     display: block;
     overflow-x: auto;
+  }
+
+  .speed-control {
+    width: 100%;
   }
 
   .login-topbar {
