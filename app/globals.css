@@ -262,11 +262,11 @@ audio {
   white-space: nowrap;
 }
 
-.speed-ticks span:first-child {
+.speed-tick.start {
   transform: translateX(0);
 }
 
-.speed-ticks span:last-child {
+.speed-tick.end {
   transform: translateX(-100%);
 }
 
