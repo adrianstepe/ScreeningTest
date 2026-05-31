@@ -25,7 +25,6 @@ function insertAtCursor(textarea: HTMLTextAreaElement | null, snippet: string) {
 const speedMin = 0.25;
 const speedMax = 2;
 const speedStep = 0.25;
-const speedTicks = [0.5, 1, 1.5, 2];
 
 function speedLabel(speed: number) {
   const precision = speed % 1 === 0 || speed % 0.5 === 0 ? 1 : 2;
@@ -72,17 +71,6 @@ function AudioPlayer({
           <output className="speed-value" htmlFor={`${id}-slider`}>
             {speedLabel(speed)}
           </output>
-        </div>
-        <div className="speed-ticks" aria-hidden="true">
-          {speedTicks.map((option) => {
-            const tickPosition = ((option - speedMin) / (speedMax - speedMin)) * 100;
-            const tickClassName = option === speedMin ? "speed-tick start" : option === speedMax ? "speed-tick end" : "speed-tick";
-            return (
-              <span key={option} className={tickClassName} style={{ left: `${tickPosition}%` }}>
-                {speedLabel(option)}
-              </span>
-            );
-          })}
         </div>
         <input
           id={`${id}-slider`}
