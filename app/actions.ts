@@ -4,11 +4,11 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireAdmin } from "@/lib/auth";
-import { deleteCandidate, getCandidateByToken, saveCandidate, saveFile } from "@/lib/db";
+import { createDataBackupSnapshot, deleteCandidate, getCandidateByToken, saveCandidate, saveFile } from "@/lib/db";
 import { selfCheck } from "@/lib/scoring";
-import { defaultAudioFiles } from "@/lib/screeningMaterials";
+import { defaultAudioFiles, defaultKeyMetadata, loadScreeningTextDefaults } from "@/lib/screeningMaterials";
 import { storeAudio } from "@/lib/storage";
-import { calculateCandidateScores, recordCandidateSubmission } from "@/lib/workflows";
+import { calculateCandidateScores, markScoresStale, recordCandidateSubmission, snapshotCurrentScores } from "@/lib/workflows";
 import type { Candidate, CandidateStatus, Decision, Tier } from "@/lib/types";
 
 export type CreateCandidateState = {
@@ -69,6 +69,11 @@ export async function createCandidate(_: CreateCandidateState, formData: FormDat
       partBAudioFileId,
       partAKey,
       partBKey,
+      keyStatus: defaultKeyMetadata.keyStatus,
+      keyVersion: defaultKeyMetadata.keyVersion,
+      keyUpdatedAt: defaultKeyMetadata.keyUpdatedAt,
+      keyNotes: defaultKeyMetadata.keyNotes,
+      keyUncertainSections: defaultKeyMetadata.keyUncertainSections,
       partAWhisperDraft: partADraft,
       partBWhisperDraft: partBDraft,
       partADraft,
@@ -108,8 +113,30 @@ export async function rerunScoring(formData: FormData) {
   const token = requiredString(formData, "token");
   const candidate = await getCandidateByToken(token);
   if (!candidate) throw new Error("Candidate not found");
+  snapshotCurrentScores(candidate, "Manual scoring rerun");
   candidate.scores = calculateCandidateScores(candidate);
   await saveCandidate(candidate);
+  revalidatePath(`/admin/candidates/${token}`);
+}
+
+export async function regradeWithLatestKeys(formData: FormData) {
+  await requireAdmin();
+  const token = requiredString(formData, "token");
+  const candidate = await getCandidateByToken(token);
+  if (!candidate) throw new Error("Candidate not found");
+  await createDataBackupSnapshot(`before-regrade-${candidate.token}`);
+  const defaults = await loadScreeningTextDefaults();
+  snapshotCurrentScores(candidate, "Regraded with latest adjudicated keys");
+  candidate.partAKey = defaults.partAKey;
+  candidate.partBKey = defaults.partBKey;
+  candidate.keyStatus = defaults.keyStatus;
+  candidate.keyVersion = defaults.keyVersion;
+  candidate.keyUpdatedAt = new Date().toISOString();
+  candidate.keyNotes = defaults.keyNotes;
+  candidate.keyUncertainSections = defaults.keyUncertainSections;
+  candidate.scores = calculateCandidateScores(candidate);
+  await saveCandidate(candidate);
+  revalidatePath("/admin");
   revalidatePath(`/admin/candidates/${token}`);
 }
 
@@ -118,10 +145,18 @@ export async function updateKeys(formData: FormData) {
   const token = requiredString(formData, "token");
   const candidate = await getCandidateByToken(token);
   if (!candidate) throw new Error("Candidate not found");
+  await createDataBackupSnapshot(`before-key-update-${candidate.token}`);
   candidate.partAKey = (await textFromFormValue(formData.get("partAKeyFile"))) || requiredString(formData, "partAKey");
   candidate.partBKey = (await textFromFormValue(formData.get("partBKeyFile"))) || requiredString(formData, "partBKey");
-  candidate.scores = calculateCandidateScores(candidate);
+  candidate.keyStatus = ((formData.get("keyStatus") as Candidate["keyStatus"] | null) || "Adjudicated key") as Candidate["keyStatus"];
+  candidate.keyVersion = requiredString(formData, "keyVersion");
+  candidate.keyUpdatedAt = new Date().toISOString();
+  candidate.keyNotes = (formData.get("keyNotes") as string | null) || "";
+  candidate.keyUncertainSections = (formData.get("keyUncertainSections") as string | null) || "";
+  if (candidate.submittedAt) markScoresStale(candidate, "Answer key edited");
+  else candidate.scores = { ...candidate.scores, selfCheck: selfCheck(candidate.partAKey, candidate.partBKey), keyVersion: candidate.keyVersion };
   await saveCandidate(candidate);
+  revalidatePath("/admin");
   revalidatePath(`/admin/candidates/${token}`);
 }
 
@@ -139,9 +174,11 @@ export async function updateReview(formData: FormData) {
   candidate.decision = ((formData.get("decision") as Decision) || "") as Decision;
   candidate.tier = ((formData.get("tier") as Tier) || "") as Tier;
   candidate.notes = (formData.get("notes") as string | null) || "";
+  candidate.manualRedFlags = formData.getAll("manualRedFlags").filter((value): value is string => typeof value === "string");
+  candidate.redFlagNotes = (formData.get("redFlagNotes") as string | null) || "";
   candidate.redFlags = (formData.get("redFlags") as string | null) || "";
   candidate.reviewedAt = new Date().toISOString();
-  candidate.status = candidate.decision === "Pass" ? "Passed" : candidate.decision === "Reject" ? "Rejected" : "Reviewed";
+  candidate.status = candidate.decision === "Manual Pass" ? "Passed" : candidate.decision === "Manual Reject" ? "Rejected" : "Reviewed";
   await saveCandidate(candidate);
   revalidatePath("/admin");
   revalidatePath(`/admin/candidates/${token}`);

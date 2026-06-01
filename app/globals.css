@@ -429,6 +429,58 @@ audio {
   margin-top: 3px;
 }
 
+.checkbox-grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+
+.diff-panel summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.diff-grid {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+}
+
+.diff-text {
+  min-height: 160px;
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fcfcfd;
+  font-family: "Courier New", Courier, monospace;
+  font-size: 13px;
+  line-height: 1.55;
+  padding: 12px;
+  white-space: pre-wrap;
+}
+
+.diff-token {
+  border-radius: 4px;
+  padding: 1px 2px;
+}
+
+.diff-token.substitution {
+  background: #fff3cd;
+  color: #6b4e00;
+}
+
+.diff-token.deletion {
+  background: #fee4e2;
+  color: #912018;
+  text-decoration: line-through;
+}
+
+.diff-token.insertion {
+  background: #dcfae6;
+  color: #05603a;
+}
+
 .login-shell {
   min-height: 100vh;
   background: #fbfaf8;

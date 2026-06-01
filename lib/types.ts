@@ -9,8 +9,9 @@ export const statuses = [
 ] as const;
 
 export type CandidateStatus = (typeof statuses)[number];
-export type Decision = "" | "Pass" | "Borderline" | "Reject";
-export type Tier = "" | "A" | "B" | "Reject";
+export type Decision = "" | "Manual Pass" | "Manual Reject" | "Needs second review" | "Regrade after key update";
+export type Tier = "" | "A" | "B" | "Reject" | "Hold";
+export type KeyStatus = "Draft key" | "Adjudicated key";
 
 export type UploadedFile = {
   id: string;
@@ -36,6 +37,9 @@ export type DiarizationScore = PartScore & {
   candidateSpeakerCount: number;
   referenceTurnCount: number;
   candidateTurnCount: number;
+  missingSpeakers: string[];
+  extraSpeakers: string[];
+  possibleMergedTurns: number;
 };
 
 export type ScoreImprovement = {
@@ -45,6 +49,9 @@ export type ScoreImprovement = {
 };
 
 export type Scores = {
+  keyVersion?: string;
+  gradedAt?: string;
+  isStale?: boolean;
   partA?: PartScore;
   partB?: DiarizationScore;
   whisperBaseline?: {
@@ -56,9 +63,10 @@ export type Scores = {
     partB?: ScoreImprovement;
   };
   summary?: {
-    overall: "Auto Pass" | "Manual Review" | "Auto Fail";
+    overall: "Auto Pass" | "Needs Manual Review" | "Auto Fail";
     averageWer: number;
     issues: string[];
+    reason: string[];
   };
   selfCheck?: {
     partAOk: boolean;
@@ -66,6 +74,14 @@ export type Scores = {
     partBSpeakersOk: boolean;
     warnings: string[];
   };
+};
+
+export type ScoreSnapshot = {
+  keyVersion?: string;
+  gradedAt?: string;
+  staleAt?: string;
+  reason: string;
+  scores: Scores;
 };
 
 export type Candidate = {
@@ -83,6 +99,11 @@ export type Candidate = {
   partBAudioFileId?: string;
   partAKey: string;
   partBKey: string;
+  keyStatus?: KeyStatus;
+  keyVersion?: string;
+  keyUpdatedAt?: string;
+  keyNotes?: string;
+  keyUncertainSections?: string;
   partAWhisperDraft?: string;
   partBWhisperDraft?: string;
   partADraft?: string;
@@ -90,11 +111,14 @@ export type Candidate = {
   partASubmission?: string;
   partBSubmission?: string;
   scores: Scores;
+  scoreHistory?: ScoreSnapshot[];
   formattingScore?: number;
   decision: Decision;
   tier: Tier;
   notes?: string;
   redFlags?: string;
+  manualRedFlags?: string[];
+  redFlagNotes?: string;
 };
 
 export type AppDatabase = {

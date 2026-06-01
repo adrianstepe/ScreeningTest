@@ -1,6 +1,6 @@
 import { getCandidateByToken, saveCandidate } from "@/lib/db";
 import { scoreDiarization, scoreTranscript, selfCheck, transcriptSimilarity } from "@/lib/scoring";
-import type { Candidate, PartScore, ScoreImprovement } from "@/lib/types";
+import type { Candidate, PartScore, ScoreImprovement, Scores } from "@/lib/types";
 
 const LOW_IMPROVEMENT_THRESHOLD = 1.5;
 const RAW_DRAFT_SIMILARITY_THRESHOLD = 98.5;
@@ -22,8 +22,12 @@ function originalWhisperDraft(candidate: Candidate, part: "a" | "b") {
 
 function addImprovementFlags(score: PartScore, improvement: ScoreImprovement) {
   const flags = [...score.redFlags];
-  if (improvement.werPercentagePoints <= LOW_IMPROVEMENT_THRESHOLD) flags.push("Low improvement from Whisper draft");
-  if (improvement.draftSimilarity >= RAW_DRAFT_SIMILARITY_THRESHOLD) flags.push("Likely raw Whisper submission");
+  if (improvement.werPercentagePoints <= LOW_IMPROVEMENT_THRESHOLD && improvement.cerPercentagePoints <= LOW_IMPROVEMENT_THRESHOLD) {
+    flags.push("Low measured improvement from Whisper. Review manually before treating this as a red flag.");
+  }
+  if (improvement.draftSimilarity >= RAW_DRAFT_SIMILARITY_THRESHOLD && score.wer > 8 && score.cer > 4) {
+    flags.push("Candidate output is nearly identical to Whisper and still has likely uncorrected ASR errors");
+  }
   return Array.from(new Set(flags));
 }
 
@@ -37,43 +41,121 @@ function compareWithWhisperDraft(score: PartScore, baseline: PartScore, draft: s
   return improvement;
 }
 
+function mostlySubstitutions(score: PartScore) {
+  const total = score.substitutions + score.deletions + score.insertions;
+  return total > 0 && score.substitutions / total >= 0.7;
+}
+
+function hasFlag(scores: Scores, predicate: (flag: string) => boolean) {
+  return [...(scores.partA?.redFlags || []), ...(scores.partB?.redFlags || [])].some(predicate);
+}
+
+function partNeedsManualReview(label: string, score: PartScore, issues: string[], reasons: string[]) {
+  if (score.wer >= 10 && score.wer <= 20) {
+    issues.push(`${label} WER is in the 10-20% manual review band`);
+    reasons.push(`${label} WER is above the automatic pass band.`);
+  }
+  if (score.wer > 15 && score.cer < 6 && mostlySubstitutions(score)) {
+    issues.push(`${label} WER is above 15% but CER is under 6%; possible key/version/wording issue`);
+    reasons.push(`${label} CER is low, so the transcript may still be close.`);
+  }
+  if (score.wer > 20 && score.cer < 8) {
+    issues.push(`${label} WER is high while CER remains low; review diff before rejecting`);
+    reasons.push(`${label} may be affected by key wording, segmentation, or small-token differences.`);
+  }
+}
+
 function summarizeScores(scores: Candidate["scores"]) {
   if (!scores.partA || !scores.partB) return undefined;
 
   const issues: string[] = [];
-  if (scores.partA.wer > 15) issues.push("Part A WER is above 15% hard gate");
-  else if (scores.partA.wer > 10) issues.push("Part A WER is in the 10-15% manual review band");
+  const reason: string[] = [];
+  const redFlags = [...scores.partA.redFlags, ...scores.partB.redFlags];
 
-  if (scores.partB.wer > 15) issues.push("Part B WER is above 15% hard gate");
-  else if (scores.partB.wer > 12) issues.push("Part B WER is in the 12-15% manual review band");
+  partNeedsManualReview("Part A", scores.partA, issues, reason);
+  partNeedsManualReview("Part B", scores.partB, issues, reason);
 
   if (!scores.whisperBaseline?.partA || !scores.improvement?.partA) issues.push("Part A Whisper baseline comparison is unavailable");
   if (!scores.whisperBaseline?.partB || !scores.improvement?.partB) issues.push("Part B Whisper baseline comparison is unavailable");
   if (scores.partB.speakerSequenceAccuracy < 85) issues.push("Part B speaker sequence accuracy is below the helper target");
-  issues.push(...scores.partA.redFlags, ...scores.partB.redFlags);
+  if (scores.partB.missingSpeakers.length) issues.push(`Part B missing speakers: ${scores.partB.missingSpeakers.join(", ")}`);
+  if (scores.partB.extraSpeakers.length) issues.push(`Part B extra speakers: ${scores.partB.extraSpeakers.join(", ")}`);
+  if (scores.partB.possibleMergedTurns > 0) issues.push("Part B possible merged speaker turn");
+  if (scores.isStale) issues.push("Stored auto score is stale; regrade with latest keys");
+  issues.push(...redFlags);
 
-  const redFlags = [...scores.partA.redFlags, ...scores.partB.redFlags];
-  const fail = scores.partA.wer > 15 || scores.partB.wer > 15;
-  const clearlyImproved =
-    Boolean(scores.improvement?.partA && scores.improvement.partA.werPercentagePoints > LOW_IMPROVEMENT_THRESHOLD) &&
-    Boolean(scores.improvement?.partB && scores.improvement.partB.werPercentagePoints > LOW_IMPROVEMENT_THRESHOLD);
+  const severeTextFailure =
+    scores.partA.wer > 35 ||
+    scores.partB.wer > 35 ||
+    scores.partA.cer > 18 ||
+    scores.partB.cer > 18 ||
+    hasFlag(scores, (flag) => /empty or near-empty|missing large sections|stripped|unrelated/i.test(flag));
+  const severeDiarizationFailure = scores.partB.redFlags.includes("No speaker labels used") && scores.partB.referenceSpeakerCount > 1;
+  const clearAutoFail = severeTextFailure || severeDiarizationFailure;
 
-  const manualReview = fail
-    ? false
-    : scores.partA.wer > 10 ||
-      scores.partB.wer > 12 ||
-      !clearlyImproved ||
-      redFlags.length > 0;
+  const needsReview =
+    scores.isStale ||
+    scores.partA.wer > 10 ||
+    scores.partB.wer > 10 ||
+    scores.partA.cer > 4 ||
+    scores.partB.cer > 4 ||
+    scores.partB.speakerSequenceAccuracy < 95 ||
+    redFlags.length > 0 ||
+    !scores.whisperBaseline?.partA ||
+    !scores.whisperBaseline?.partB;
+
+  if (redFlags.some((flag) => /Low measured improvement from Whisper/i.test(flag))) {
+    reason.push("Low improvement from Whisper is only a warning.");
+  }
+  if (scores.partB.speakerSequenceAccuracy < 100 || scores.partB.possibleMergedTurns > 0) {
+    reason.push("Review speaker turns before making a final diarization decision.");
+  }
+  if (needsReview) reason.push("Review highlighted differences before rejecting.");
 
   return {
-    overall: fail ? "Auto Fail" : manualReview ? "Manual Review" : "Auto Pass",
+    overall: clearAutoFail ? "Auto Fail" : needsReview ? "Needs Manual Review" : "Auto Pass",
     averageWer: roundMetric((scores.partA.wer + scores.partB.wer) / 2),
-    issues: Array.from(new Set(issues))
+    issues: Array.from(new Set(issues)),
+    reason: Array.from(new Set(reason))
   } satisfies NonNullable<Candidate["scores"]["summary"]>;
+}
+
+export function snapshotCurrentScores(candidate: Candidate, reason: string) {
+  if (!candidate.scores || Object.keys(candidate.scores).length === 0) return;
+  candidate.scoreHistory = [
+    ...(candidate.scoreHistory || []),
+    {
+      keyVersion: candidate.scores.keyVersion || candidate.keyVersion,
+      gradedAt: candidate.scores.gradedAt,
+      staleAt: new Date().toISOString(),
+      reason,
+      scores: candidate.scores
+    }
+  ];
+}
+
+export function markScoresStale(candidate: Candidate, reason = "Key updated") {
+  if (!candidate.scores || Object.keys(candidate.scores).length === 0 || candidate.scores.isStale) return;
+  snapshotCurrentScores(candidate, reason);
+  candidate.scores = {
+    ...candidate.scores,
+    isStale: true,
+    summary: candidate.scores.summary
+      ? {
+          ...candidate.scores.summary,
+          overall: "Needs Manual Review",
+          issues: Array.from(new Set([...candidate.scores.summary.issues, "Stored auto score is stale; regrade with latest keys"])),
+          reason: Array.from(new Set([...(candidate.scores.summary.reason || []), "The answer key changed after this score was generated."]))
+        }
+      : candidate.scores.summary
+  };
 }
 
 export function calculateCandidateScores(candidate: Candidate) {
   const scores: Candidate["scores"] = {
+    keyVersion: candidate.keyVersion,
+    gradedAt: new Date().toISOString(),
+    isStale: false,
     selfCheck: selfCheck(candidate.partAKey, candidate.partBKey)
   };
 

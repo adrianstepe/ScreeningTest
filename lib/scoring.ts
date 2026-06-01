@@ -1,9 +1,29 @@
 import type { DiarizationScore, PartScore } from "@/lib/types";
 
-const speakerLabelRe = /^\s*\[([^\]]+)\]\s*[:-]?\s*/u;
+const speakerLabelGlobalRe = /\[\s*(S\d+)\s*\]\s*(?::|-)?\s*/giu;
 const bracketTagRe = /\[[^\]]*\]/gu;
-const latvianDiacritics = new Set("āčēģīķļņšūžĀČĒĢĪĶĻŅŠŪŽ".split(""));
-const fillers = new Set(["ē", "ēē", "ēēē", "ēēēē", "ēh", "eh", "mm", "mmm", "mmmm", "m", "hmm", "hm", "āā", "ā", "uh", "uhm", "um"]);
+const latvianDiacritics = new Set(
+  "\u0101\u010d\u0113\u0123\u012b\u0137\u013c\u0146\u0161\u016b\u017e\u0100\u010c\u0112\u0122\u012a\u0136\u013b\u0145\u0160\u016a\u017d".split("")
+);
+const fillers = new Set([
+  "\u0113",
+  "\u0113\u0113",
+  "\u0113\u0113\u0113",
+  "\u0113\u0113\u0113\u0113",
+  "\u0113h",
+  "eh",
+  "mm",
+  "mmm",
+  "mmmm",
+  "m",
+  "hmm",
+  "hm",
+  "\u0101\u0101",
+  "\u0101",
+  "uh",
+  "uhm",
+  "um"
+]);
 
 type EditResult = {
   substitutions: number;
@@ -26,18 +46,32 @@ function normalize(text: string, stripTags = false) {
 }
 
 function stripSpeakerLabels(text: string) {
-  return text
-    .split(/\r?\n/)
-    .map((line) => line.replace(speakerLabelRe, ""))
-    .join("\n");
+  return text.replace(speakerLabelGlobalRe, " ");
+}
+
+export function normalizeSpeakerLabel(label: string) {
+  return label.trim().toUpperCase().replace(/\s+/g, "");
+}
+
+export function extractSpeakerTurns(text: string) {
+  const turns: Array<{ speaker: string; text: string }> = [];
+  const matches = Array.from(text.matchAll(speakerLabelGlobalRe));
+
+  for (let index = 0; index < matches.length; index += 1) {
+    const match = matches[index];
+    const next = matches[index + 1];
+    if (match.index === undefined) continue;
+    turns.push({
+      speaker: normalizeSpeakerLabel(match[1]),
+      text: text.slice(match.index + match[0].length, next?.index ?? text.length).trim()
+    });
+  }
+
+  return turns;
 }
 
 export function extractSpeakerSequence(text: string) {
-  return text
-    .split(/\r?\n/)
-    .map((line) => speakerLabelRe.exec(line)?.[1])
-    .filter((label): label is string => Boolean(label))
-    .map((label) => label.trim().toUpperCase().replace(/\s+/g, ""));
+  return extractSpeakerTurns(text).map((turn) => turn.speaker);
 }
 
 function editCounts<T>(ref: T[], hyp: T[]): EditResult {
@@ -72,9 +106,13 @@ function rate(distance: number, refLength: number) {
   return refLength ? (distance / refLength) * 100 : 0;
 }
 
+function wordCount(text: string) {
+  return normalize(text).split(" ").filter(Boolean).length;
+}
+
 export function transcriptSimilarity(a: string, b: string, options: ScoreOptions = {}) {
-  const aWords = normalize(a, options.stripTags).split(" ").filter(Boolean);
-  const bWords = normalize(b, options.stripTags).split(" ").filter(Boolean);
+  const aWords = normalize(stripSpeakerLabels(a), options.stripTags).split(" ").filter(Boolean);
+  const bWords = normalize(stripSpeakerLabels(b), options.stripTags).split(" ").filter(Boolean);
   if (!aWords.length && !bWords.length) return 100;
   const edits = editCounts(aWords, bWords);
   return Number((Math.max(0, 1 - edits.distance / Math.max(aWords.length, bWords.length)) * 100).toFixed(2));
@@ -87,8 +125,8 @@ function strippedDiacritics(reference: string, candidate: string) {
 }
 
 export function scoreTranscript(reference: string, candidate: string, options: ScoreOptions = {}): PartScore {
-  let refWords = normalize(reference, options.stripTags).split(" ").filter(Boolean);
-  let candidateWords = normalize(candidate, options.stripTags).split(" ").filter(Boolean);
+  let refWords = normalize(stripSpeakerLabels(reference), options.stripTags).split(" ").filter(Boolean);
+  let candidateWords = normalize(stripSpeakerLabels(candidate), options.stripTags).split(" ").filter(Boolean);
 
   if (options.ignoreFillers) {
     refWords = refWords.filter((word) => !fillers.has(word));
@@ -99,40 +137,62 @@ export function scoreTranscript(reference: string, candidate: string, options: S
   const charEdits = editCounts([...refWords.join("")], [...candidateWords.join("")]);
   const redFlags = strippedDiacritics(reference, candidate) ? ["Latvian diacritics appear to be stripped"] : [];
 
+  if (candidateWords.length === 0 || (refWords.length >= 8 && candidateWords.length <= refWords.length * 0.15)) {
+    redFlags.push("Empty or near-empty submission");
+  }
+  if (refWords.length >= 8 && wordEdits.deletions > refWords.length * 0.35) redFlags.push("Missing large sections");
+
   return {
     wer: Number(rate(wordEdits.distance, refWords.length).toFixed(2)),
     cer: Number(rate(charEdits.distance, refWords.join("").length).toFixed(2)),
     substitutions: wordEdits.substitutions,
     deletions: wordEdits.deletions,
     insertions: wordEdits.insertions,
-    redFlags
+    redFlags: Array.from(new Set(redFlags))
   };
 }
 
 export function scoreDiarization(reference: string, candidate: string, options: ScoreOptions = {}): DiarizationScore {
-  const refSeq = extractSpeakerSequence(reference);
-  const candidateSeq = extractSpeakerSequence(candidate);
+  const refTurns = extractSpeakerTurns(reference);
+  const candidateTurns = extractSpeakerTurns(candidate);
+  const refSeq = refTurns.map((turn) => turn.speaker);
+  const candidateSeq = candidateTurns.map((turn) => turn.speaker);
   const sequenceEdits = editCounts(refSeq, candidateSeq);
   const base = scoreTranscript(stripSpeakerLabels(reference), stripSpeakerLabels(candidate), {
     ...options,
     stripTags: true
   });
-  const referenceSpeakerCount = new Set(refSeq).size;
-  const candidateSpeakerCount = new Set(candidateSeq).size;
+  const referenceSpeakers = new Set(refSeq);
+  const candidateSpeakers = new Set(candidateSeq);
+  const referenceSpeakerCount = referenceSpeakers.size;
+  const candidateSpeakerCount = candidateSpeakers.size;
+  const missingSpeakers = [...referenceSpeakers].filter((speaker) => !candidateSpeakers.has(speaker)).sort();
+  const extraSpeakers = [...candidateSpeakers].filter((speaker) => !referenceSpeakers.has(speaker)).sort();
+  const candidateHasComparableText = wordCount(candidate) >= wordCount(reference) * 0.65;
+  const possibleMergedTurns = candidateSeq.length < refSeq.length && candidateHasComparableText ? refSeq.length - candidateSeq.length : 0;
   const redFlags = [...base.redFlags];
 
   if (candidateSeq.length === 0) redFlags.push("No speaker labels used");
+  if (missingSpeakers.length) redFlags.push(`Missing reference speakers: ${missingSpeakers.join(", ")}`);
+  if (extraSpeakers.length) redFlags.push(`Extra candidate speakers: ${extraSpeakers.join(", ")}`);
   if (candidateSpeakerCount < referenceSpeakerCount) redFlags.push("Candidate found fewer speakers than the reference");
   if (candidateSpeakerCount > referenceSpeakerCount) redFlags.push("Candidate over-split speakers");
+  if (possibleMergedTurns > 0) redFlags.push("Possible merged speaker turn");
+  if (refSeq.length <= referenceSpeakerCount && wordCount(stripSpeakerLabels(reference)) > 80) {
+    redFlags.push("Reference key has very few speaker turns for its length; review diarization manually");
+  }
 
   return {
     ...base,
-    redFlags,
+    redFlags: Array.from(new Set(redFlags)),
     speakerSequenceAccuracy: Number((refSeq.length ? Math.max(0, 1 - sequenceEdits.distance / refSeq.length) * 100 : 100).toFixed(2)),
     referenceSpeakerCount,
     candidateSpeakerCount,
     referenceTurnCount: refSeq.length,
-    candidateTurnCount: candidateSeq.length
+    candidateTurnCount: candidateSeq.length,
+    missingSpeakers,
+    extraSpeakers,
+    possibleMergedTurns
   };
 }
 

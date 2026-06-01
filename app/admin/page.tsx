@@ -74,7 +74,16 @@ export default async function AdminDashboard() {
             </thead>
             <tbody>
               {candidates.map((candidate) => {
-                const redFlags = [...(candidate.scores.partA?.redFlags || []), ...(candidate.scores.partB?.redFlags || [])].join(", ") || candidate.redFlags || "-";
+                const redFlags =
+                  [
+                    ...(candidate.scores.partA?.redFlags || []),
+                    ...(candidate.scores.partB?.redFlags || []),
+                    ...(candidate.manualRedFlags || []),
+                    candidate.redFlagNotes || "",
+                    candidate.redFlags || ""
+                  ]
+                    .filter(Boolean)
+                    .join(", ") || "-";
                 const privateLink = candidateLink(candidate.token);
 
                 return (
@@ -116,6 +125,12 @@ export default async function AdminDashboard() {
                       {candidate.scores.summary ? (
                         <>
                           <span className="badge">{candidate.scores.summary.overall}</span>
+                          {candidate.scores.isStale ? (
+                            <>
+                              <br />
+                              <span className="badge warning">Stale</span>
+                            </>
+                          ) : null}
                           <br />
                           <span className="small">{candidate.scores.summary.averageWer}% avg WER context</span>
                         </>

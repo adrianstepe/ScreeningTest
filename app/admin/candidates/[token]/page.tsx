@@ -1,7 +1,8 @@
 import { notFound } from "next/navigation";
-import { deleteCandidateAction, rerunScoring, setCandidateStatus, updateKeys, updateReview } from "@/app/actions";
+import { deleteCandidateAction, regradeWithLatestKeys, rerunScoring, setCandidateStatus, updateKeys, updateReview } from "@/app/actions";
 import { requireAdmin } from "@/lib/auth";
 import { getCandidateByToken } from "@/lib/db";
+import { wordDiff } from "@/lib/diff";
 import { candidateLink } from "@/lib/links";
 import { AdminChrome } from "@/components/AdminChrome";
 
@@ -24,6 +25,59 @@ function improvementLine(label: string, value?: number) {
     <div>
       <strong>{label}:</strong> {value === undefined ? "-" : `${value} percentage points`}
     </div>
+  );
+}
+
+const manualRedFlagOptions = [
+  "Low improvement from Whisper draft",
+  "Possible copied Whisper draft",
+  "Missing speaker labels",
+  "Possible merged speakers",
+  "Stripped diacritics",
+  "Many guessed words instead of unclear tags",
+  "Formatting issue only",
+  "Key mismatch suspected",
+  "Needs audio relisten"
+];
+
+function DiffView({ title, reference, candidate, whisper }: { title: string; reference: string; candidate: string; whisper?: string }) {
+  const candidateDiff = wordDiff(reference, candidate);
+  const whisperDiff = whisper ? wordDiff(reference, whisper) : [];
+
+  return (
+    <details className="panel stack diff-panel">
+      <summary>{title} diff</summary>
+      <div className="diff-grid">
+        <div>
+          <h4>Reference key</h4>
+          <pre className="diff-text">{reference || "-"}</pre>
+        </div>
+        <div>
+          <h4>Candidate vs reference</h4>
+          <div className="diff-text">
+            {candidateDiff.map((part, index) => (
+              <span key={`${part.type}-${index}`} className={`diff-token ${part.type}`}>
+                {part.type === "substitution" ? `${part.ref} -> ${part.candidate}` : part.ref || part.candidate}{" "}
+              </span>
+            ))}
+          </div>
+        </div>
+        <div>
+          <h4>Whisper baseline</h4>
+          {whisper ? (
+            <div className="diff-text">
+              {whisperDiff.map((part, index) => (
+                <span key={`${part.type}-${index}`} className={`diff-token ${part.type}`}>
+                  {part.type === "substitution" ? `${part.ref} -> ${part.candidate}` : part.ref || part.candidate}{" "}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <pre className="diff-text">-</pre>
+          )}
+        </div>
+      </div>
+    </details>
   );
 }
 
@@ -112,6 +166,12 @@ export default async function CandidateAdminPage({ params }: { params: Promise<{
 
         <div className="panel stack">
           <h2>Scoring</h2>
+          <div className="row">
+            <span className="badge">Key: {candidate.keyVersion || candidate.scores.keyVersion || "unversioned"}</span>
+            <span className="badge">{candidate.keyStatus || "Draft key"}</span>
+            {candidate.scores.isStale ? <span className="badge warning">Stale, regrade available</span> : null}
+            <span className="small muted">Graded: {fmt(candidate.scores.gradedAt)}</span>
+          </div>
           {candidate.scores.selfCheck?.warnings.length ? (
             <div className="panel warning">
               {candidate.scores.selfCheck.warnings.map((warning) => (
@@ -127,7 +187,12 @@ export default async function CandidateAdminPage({ params }: { params: Promise<{
               <div>
                 <strong>{candidate.scores.summary.overall}</strong> - {candidate.scores.summary.averageWer}% average WER shown for context only
               </div>
-              {candidate.scores.summary.issues.length ? <div className="danger">{candidate.scores.summary.issues.join(", ")}</div> : <div className="muted">No automatic scoring issues.</div>}
+              {candidate.scores.summary.reason?.length ? (
+                <div className="muted">{candidate.scores.summary.reason.join(" ")}</div>
+              ) : (
+                <div className="muted">No automatic scoring issues.</div>
+              )}
+              {candidate.scores.summary.issues.length ? <div className="danger">{candidate.scores.summary.issues.join(", ")}</div> : null}
             </div>
           ) : (
             <div className="muted">Overall auto summary appears after both parts are submitted and scored.</div>
@@ -159,15 +224,48 @@ export default async function CandidateAdminPage({ params }: { params: Promise<{
                 Speakers ref/candidate:{" "}
                 {candidate.scores.partB ? `${candidate.scores.partB.referenceSpeakerCount} / ${candidate.scores.partB.candidateSpeakerCount}` : "-"}
               </div>
+              <div>
+                Turns ref/candidate: {candidate.scores.partB ? `${candidate.scores.partB.referenceTurnCount} / ${candidate.scores.partB.candidateTurnCount}` : "-"}
+              </div>
+              <div>Missing speakers: {candidate.scores.partB?.missingSpeakers?.join(", ") || "-"}</div>
+              <div>Extra speakers: {candidate.scores.partB?.extraSpeakers?.join(", ") || "-"}</div>
+              <div>Possible merged turns: {candidate.scores.partB?.possibleMergedTurns ?? "-"}</div>
               <div className="danger">{candidate.scores.partB?.redFlags.join(", ")}</div>
             </div>
           </div>
-          <form action={rerunScoring}>
-            <input type="hidden" name="token" value={candidate.token} />
-            <button className="button" type="submit">
-              Run/re-run scoring
-            </button>
-          </form>
+          <div className="row">
+            <form action={rerunScoring}>
+              <input type="hidden" name="token" value={candidate.token} />
+              <button className="button" type="submit">
+                Run/re-run scoring
+              </button>
+            </form>
+            <form action={regradeWithLatestKeys}>
+              <input type="hidden" name="token" value={candidate.token} />
+              <button className="button primary" type="submit">
+                Regrade with latest keys
+              </button>
+            </form>
+          </div>
+          {candidate.scoreHistory?.length ? (
+            <details>
+              <summary>Score history ({candidate.scoreHistory.length})</summary>
+              <div className="stack">
+                {candidate.scoreHistory
+                  .slice()
+                  .reverse()
+                  .map((snapshot, index) => (
+                    <div className="panel small" key={`${snapshot.keyVersion}-${snapshot.gradedAt}-${index}`}>
+                      <strong>{snapshot.reason}</strong>
+                      <br />
+                      Key {snapshot.keyVersion || "unversioned"}; graded {fmt(snapshot.gradedAt)}; preserved {fmt(snapshot.staleAt)}
+                      <br />
+                      Summary: {snapshot.scores.summary?.overall || "-"}
+                    </div>
+                  ))}
+              </div>
+            </details>
+          ) : null}
         </div>
 
         <div className="grid">
@@ -205,9 +303,10 @@ export default async function CandidateAdminPage({ params }: { params: Promise<{
               Decision
               <select name="decision" defaultValue={candidate.decision}>
                 <option value="">Unset</option>
-                <option value="Pass">Pass</option>
-                <option value="Borderline">Borderline</option>
-                <option value="Reject">Reject</option>
+                <option value="Manual Pass">Manual Pass</option>
+                <option value="Manual Reject">Manual Reject</option>
+                <option value="Needs second review">Needs second review</option>
+                <option value="Regrade after key update">Regrade after key update</option>
               </select>
             </label>
             <label>
@@ -217,25 +316,69 @@ export default async function CandidateAdminPage({ params }: { params: Promise<{
                 <option value="A">A</option>
                 <option value="B">B</option>
                 <option value="Reject">Reject</option>
+                <option value="Hold">Hold</option>
               </select>
             </label>
             <label>
               Notes
               <textarea name="notes" defaultValue={candidate.notes || ""} />
             </label>
+            <div className="stack">
+              <strong>Red flags</strong>
+              <div className="checkbox-grid">
+                {manualRedFlagOptions.map((flag) => (
+                  <label className="checkbox-label" key={flag}>
+                    <input name="manualRedFlags" type="checkbox" value={flag} defaultChecked={candidate.manualRedFlags?.includes(flag)} />
+                    <span>{flag}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
             <label>
-              Red flags
-              <textarea name="redFlags" defaultValue={candidate.redFlags || ""} />
+              Red flag notes
+              <textarea name="redFlagNotes" defaultValue={candidate.redFlagNotes || ""} />
             </label>
+            <input name="redFlags" type="hidden" value={candidate.redFlags || ""} />
             <button className="button primary" type="submit">
               Save review
             </button>
           </form>
         </div>
 
+        <div className="stack">
+          <h2>Diff Review</h2>
+          <DiffView title="Part A" reference={candidate.partAKey} candidate={candidate.partASubmission || ""} whisper={candidate.partAWhisperDraft} />
+          <DiffView title="Part B" reference={candidate.partBKey} candidate={candidate.partBSubmission || ""} whisper={candidate.partBWhisperDraft} />
+        </div>
+
         <form action={updateKeys} className="panel stack">
           <h2>Final Answer Keys</h2>
           <p className="muted">These fields are admin-only and are used for grading. Candidate-facing Whisper drafts are not treated as answer keys.</p>
+          <div className="grid">
+            <label>
+              Key quality
+              <select name="keyStatus" defaultValue={candidate.keyStatus || "Adjudicated key"}>
+                <option value="Draft key">Draft key</option>
+                <option value="Adjudicated key">Adjudicated key</option>
+              </select>
+            </label>
+            <label>
+              Key version
+              <input name="keyVersion" defaultValue={candidate.keyVersion || candidate.scores.keyVersion || "adjudicated-2026-06-02"} required />
+            </label>
+            <label>
+              Last updated
+              <input readOnly value={fmt(candidate.keyUpdatedAt)} />
+            </label>
+          </div>
+          <label>
+            Key notes
+            <textarea name="keyNotes" defaultValue={candidate.keyNotes || ""} />
+          </label>
+          <label>
+            Uncertain sections
+            <textarea name="keyUncertainSections" defaultValue={candidate.keyUncertainSections || ""} />
+          </label>
           <div className="grid">
             <label>
               Upload Part A key

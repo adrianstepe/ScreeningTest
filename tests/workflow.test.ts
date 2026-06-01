@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
-import { calculateCandidateScores, recordCandidateSubmission } from "@/lib/workflows";
-
-const dataDir = path.join(process.cwd(), "data");
 
 async function main() {
-  await mkdir(dataDir, { recursive: true });
+  const tempDataDir = await mkdtemp(path.join(os.tmpdir(), "stepe-workflow-test-"));
+  process.env.STEPE_DATA_DIR = tempDataDir;
+
+  const { calculateCandidateScores, markScoresStale, recordCandidateSubmission } = await import("@/lib/workflows");
 
   await writeFile(
-    path.join(dataDir, "db.json"),
+    path.join(tempDataDir, "db.json"),
     JSON.stringify(
       {
         candidates: [
@@ -24,9 +25,12 @@ async function main() {
             partADraft: "Whisper draft is not the Part A key.",
             partBDraft: "[S1]: Whisper draft is not the Part B key.",
             createdAt: new Date().toISOString(),
-            partAKey: "Šis ir īss tests.",
-            partBKey: "[S1]: Pirmais runātājs.\n[S2]: Otrais runātājs.",
+            partAKey: "\u0160is ir \u012bss tests.",
+            partBKey: "[S1]: Pirmais run\u0101t\u0101js.\n[S2]: Otrais run\u0101t\u0101js.",
+            keyVersion: "test-v1",
+            keyStatus: "Adjudicated key",
             scores: {},
+            scoreHistory: [],
             decision: "",
             tier: ""
           }
@@ -38,9 +42,11 @@ async function main() {
     )
   );
 
-  const candidate = await recordCandidateSubmission("workflowtoken", "Šis ir īss tests.", "[S1]: Pirmais runātājs.\n[S2]: Otrais runātājs.");
+  const candidate = await recordCandidateSubmission("workflowtoken", "\u0160is ir \u012bss tests.", "[S1]: Pirmais run\u0101t\u0101js.\n[S2]: Otrais run\u0101t\u0101js.");
 
   assert.equal(candidate.status, "Submitted");
+  assert.equal(candidate.token, "workflowtoken");
+  assert.equal(candidate.scores.keyVersion, "test-v1");
   assert.equal(candidate.scores.partA?.wer, 0);
   assert.equal(candidate.scores.partB?.wer, 0);
   assert.equal(candidate.scores.partB?.speakerSequenceAccuracy, 100);
@@ -50,16 +56,44 @@ async function main() {
   assert.ok((candidate.scores.improvement?.partB?.werPercentagePoints || 0) > 1.5);
   assert.equal(candidate.scores.summary?.overall, "Auto Pass");
 
-  const draftIsNotKey = calculateCandidateScores({
+  const lowCerHighWer = calculateCandidateScores({
     ...candidate,
-    partASubmission: "Whisper draft is not the Part A key.",
-    partBSubmission: "[S1]: Whisper draft is not the Part B key."
+    partAKey: "mama mana lapa saka runa dala kara mala zeme upe",
+    partASubmission: "mama nana lapa saka runa dala kara sala zeme upe",
+    partBKey: "[S1]: Pirmais run\u0101t\u0101js.",
+    partBSubmission: "[S1]: Pirmais run\u0101t\u0101js.",
+    partAWhisperDraft: undefined,
+    partBWhisperDraft: undefined
   });
-  assert.ok((draftIsNotKey.partA?.wer || 0) > 0);
-  assert.ok((draftIsNotKey.partB?.wer || 0) > 0);
-  assert.ok(draftIsNotKey.partA?.redFlags.includes("Low improvement from Whisper draft"));
-  assert.ok(draftIsNotKey.partA?.redFlags.includes("Likely raw Whisper submission"));
-  assert.equal(draftIsNotKey.summary?.overall, "Auto Fail");
+  assert.equal(lowCerHighWer.partA?.wer, 20);
+  assert.ok((lowCerHighWer.partA?.cer || 100) < 6);
+  assert.equal(lowCerHighWer.summary?.overall, "Needs Manual Review");
+
+  const noSpeakerLabels = calculateCandidateScores({
+    ...candidate,
+    partBSubmission: "Pirmais run\u0101t\u0101js. Otrais run\u0101t\u0101js."
+  });
+  assert.ok(noSpeakerLabels.partB?.redFlags.includes("No speaker labels used"));
+  assert.equal(noSpeakerLabels.summary?.overall, "Auto Fail");
+
+  const copiedWhisper = calculateCandidateScores({
+    ...candidate,
+    partAKey: "mama mana lapa saka runa dala kara mala zeme upe",
+    partASubmission: "mama nana lapa saka runa dala kara sala zeme upe",
+    partAWhisperDraft: "mama nana lapa saka runa dala kara sala zeme upe",
+    partBSubmission: "[S1]: Pirmais run\u0101t\u0101js.\n[S2]: Otrais run\u0101t\u0101js."
+  });
+  assert.ok(copiedWhisper.partA?.redFlags.some((flag) => /Low measured improvement from Whisper|nearly identical to Whisper/i.test(flag)));
+  assert.equal(copiedWhisper.summary?.overall, "Needs Manual Review");
+
+  markScoresStale(candidate, "Answer key edited");
+  assert.equal(candidate.scores.isStale, true);
+  assert.equal(candidate.scores.summary?.overall, "Needs Manual Review");
+  assert.equal(candidate.scoreHistory?.length, 1);
+
+  const regraded = calculateCandidateScores({ ...candidate, partAKey: "\u0160is ir \u012bss tests.", keyVersion: "test-v2" });
+  assert.equal(regraded.keyVersion, "test-v2");
+  assert.equal(regraded.isStale, false);
 
   console.log("Workflow tests passed.");
 }

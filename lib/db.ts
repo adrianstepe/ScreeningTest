@@ -1,10 +1,10 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Pool } from "pg";
 import type { AppDatabase, Candidate, UploadedFile } from "@/lib/types";
 import { defaultAudioFileById } from "@/lib/screeningMaterials";
 
-const dataDir = path.join(process.cwd(), "data");
+const dataDir = process.env.STEPE_DATA_DIR || path.join(process.cwd(), "data");
 const jsonPath = path.join(dataDir, "db.json");
 const databaseUrl = process.env.DATABASE_URL;
 const usePostgres = Boolean(databaseUrl && /^postgres(ql)?:\/\//i.test(databaseUrl));
@@ -21,6 +21,14 @@ async function ensureCandidateSchema() {
   candidateSchemaReady ??= pg().query(`
     alter table candidates add column if not exists part_a_whisper_draft text;
     alter table candidates add column if not exists part_b_whisper_draft text;
+    alter table candidates add column if not exists key_status text;
+    alter table candidates add column if not exists key_version text;
+    alter table candidates add column if not exists key_updated_at text;
+    alter table candidates add column if not exists key_notes text;
+    alter table candidates add column if not exists key_uncertain_sections text;
+    alter table candidates add column if not exists score_history jsonb not null default '[]'::jsonb;
+    alter table candidates add column if not exists manual_red_flags jsonb not null default '[]'::jsonb;
+    alter table candidates add column if not exists red_flag_notes text;
   `).then(() => undefined);
   return candidateSchemaReady;
 }
@@ -43,6 +51,27 @@ async function writeJson(db: AppDatabase) {
   await writeFile(jsonPath, JSON.stringify(db, null, 2));
 }
 
+export async function createDataBackupSnapshot(label = "backup") {
+  await mkdir(dataDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const safeLabel = label.replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 80) || "backup";
+  const backupPath = path.join(dataDir, `${safeLabel}-${stamp}.json`);
+
+  if (usePostgres) {
+    const [candidates, files] = await Promise.all([pg().query("select * from candidates order by created_at desc"), pg().query("select * from uploaded_files order by created_at desc")]);
+    await writeFile(backupPath, JSON.stringify({ candidates: candidates.rows, files: files.rows }, null, 2));
+    return backupPath;
+  }
+
+  try {
+    await copyFile(jsonPath, backupPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    await writeFile(backupPath, JSON.stringify({ candidates: [], files: [] }, null, 2));
+  }
+  return backupPath;
+}
+
 function rowToCandidate(row: Record<string, unknown>): Candidate {
   return {
     id: String(row.id),
@@ -59,6 +88,11 @@ function rowToCandidate(row: Record<string, unknown>): Candidate {
     partBAudioFileId: (row.part_b_audio_file_id as string | null) || undefined,
     partAKey: String(row.part_a_key || ""),
     partBKey: String(row.part_b_key || ""),
+    keyStatus: (row.key_status as Candidate["keyStatus"] | null) || undefined,
+    keyVersion: (row.key_version as string | null) || undefined,
+    keyUpdatedAt: (row.key_updated_at as string | null) || undefined,
+    keyNotes: (row.key_notes as string | null) || undefined,
+    keyUncertainSections: (row.key_uncertain_sections as string | null) || undefined,
     partAWhisperDraft: (row.part_a_whisper_draft as string | null) || undefined,
     partBWhisperDraft: (row.part_b_whisper_draft as string | null) || undefined,
     partADraft: (row.part_a_draft as string | null) || undefined,
@@ -66,11 +100,14 @@ function rowToCandidate(row: Record<string, unknown>): Candidate {
     partASubmission: (row.part_a_submission as string | null) || undefined,
     partBSubmission: (row.part_b_submission as string | null) || undefined,
     scores: (row.scores as Candidate["scores"]) || {},
+    scoreHistory: (row.score_history as Candidate["scoreHistory"]) || [],
     formattingScore: typeof row.formatting_score === "number" ? row.formatting_score : undefined,
     decision: (row.decision as Candidate["decision"]) || "",
     tier: (row.tier as Candidate["tier"]) || "",
     notes: (row.notes as string | null) || undefined,
-    redFlags: (row.red_flags as string | null) || undefined
+    redFlags: (row.red_flags as string | null) || undefined,
+    manualRedFlags: (row.manual_red_flags as Candidate["manualRedFlags"]) || [],
+    redFlagNotes: (row.red_flag_notes as string | null) || undefined
   };
 }
 
@@ -119,23 +156,27 @@ export async function saveCandidate(candidate: Candidate) {
     await pg().query(
       `insert into candidates (
         id, token, name, email, status, deadline_at, created_at, opened_at, submitted_at, reviewed_at,
-        part_a_audio_file_id, part_b_audio_file_id, part_a_key, part_b_key, part_a_whisper_draft,
-        part_b_whisper_draft, part_a_draft, part_b_draft, part_a_submission, part_b_submission, scores,
-        formatting_score, decision, tier, notes, red_flags
+        part_a_audio_file_id, part_b_audio_file_id, part_a_key, part_b_key, key_status, key_version,
+        key_updated_at, key_notes, key_uncertain_sections, part_a_whisper_draft, part_b_whisper_draft,
+        part_a_draft, part_b_draft, part_a_submission, part_b_submission, scores, score_history,
+        formatting_score, decision, tier, notes, red_flags, manual_red_flags, red_flag_notes
       ) values (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34
       )
       on conflict (id) do update set
         token = excluded.token, name = excluded.name, email = excluded.email, status = excluded.status,
         deadline_at = excluded.deadline_at, opened_at = excluded.opened_at, submitted_at = excluded.submitted_at,
         reviewed_at = excluded.reviewed_at, part_a_audio_file_id = excluded.part_a_audio_file_id,
         part_b_audio_file_id = excluded.part_b_audio_file_id, part_a_key = excluded.part_a_key,
-        part_b_key = excluded.part_b_key, part_a_whisper_draft = excluded.part_a_whisper_draft,
+        part_b_key = excluded.part_b_key, key_status = excluded.key_status, key_version = excluded.key_version,
+        key_updated_at = excluded.key_updated_at, key_notes = excluded.key_notes,
+        key_uncertain_sections = excluded.key_uncertain_sections, part_a_whisper_draft = excluded.part_a_whisper_draft,
         part_b_whisper_draft = excluded.part_b_whisper_draft, part_a_draft = excluded.part_a_draft,
         part_b_draft = excluded.part_b_draft, part_a_submission = excluded.part_a_submission,
-        part_b_submission = excluded.part_b_submission, scores = excluded.scores,
+        part_b_submission = excluded.part_b_submission, scores = excluded.scores, score_history = excluded.score_history,
         formatting_score = excluded.formatting_score, decision = excluded.decision, tier = excluded.tier,
-        notes = excluded.notes, red_flags = excluded.red_flags`,
+        notes = excluded.notes, red_flags = excluded.red_flags, manual_red_flags = excluded.manual_red_flags,
+        red_flag_notes = excluded.red_flag_notes`,
       [
         candidate.id,
         candidate.token,
@@ -151,6 +192,11 @@ export async function saveCandidate(candidate: Candidate) {
         candidate.partBAudioFileId || null,
         candidate.partAKey,
         candidate.partBKey,
+        candidate.keyStatus || null,
+        candidate.keyVersion || null,
+        candidate.keyUpdatedAt || null,
+        candidate.keyNotes || null,
+        candidate.keyUncertainSections || null,
         candidate.partAWhisperDraft || null,
         candidate.partBWhisperDraft || null,
         candidate.partADraft || null,
@@ -158,11 +204,14 @@ export async function saveCandidate(candidate: Candidate) {
         candidate.partASubmission || null,
         candidate.partBSubmission || null,
         candidate.scores,
+        candidate.scoreHistory || [],
         candidate.formattingScore ?? null,
         candidate.decision,
         candidate.tier,
         candidate.notes || null,
-        candidate.redFlags || null
+        candidate.redFlags || null,
+        candidate.manualRedFlags || [],
+        candidate.redFlagNotes || null
       ]
     );
     return;
