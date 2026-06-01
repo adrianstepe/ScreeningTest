@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useTransition } from "react";
-import type { CSSProperties, RefObject } from "react";
+import type { CSSProperties, FormEvent, RefObject } from "react";
 import { submitCandidate } from "@/app/actions";
 
 type Props = {
@@ -95,7 +95,9 @@ export function TestForm({ token, name, partADraft, partBDraft }: Props) {
   const [partB, setPartB] = useState(partBDraft || "");
   const [dirty, setDirty] = useState(false);
   const [savedAt, setSavedAt] = useState<string>();
+  const [showSubmitConfirm, setShowSubmitConfirm] = useState(false);
   const [isPending, startTransition] = useTransition();
+  const formRef = useRef<HTMLFormElement>(null);
   const partARef = useRef<HTMLTextAreaElement>(null);
   const partBRef = useRef<HTMLTextAreaElement>(null);
   const audioARef = useRef<HTMLAudioElement>(null);
@@ -131,13 +133,24 @@ export function TestForm({ token, name, partADraft, partBDraft }: Props) {
     insertAtCursor(part === "a" ? partARef.current : partBRef.current, snippet);
   }
 
-  function onSubmit(formData: FormData) {
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setShowSubmitConfirm(true);
+  }
+
+  function submitForm(formData: FormData) {
     setDirty(false);
     startTransition(() => submitCandidate(formData));
   }
 
+  function confirmSubmit() {
+    if (!formRef.current) return;
+    setShowSubmitConfirm(false);
+    submitForm(new FormData(formRef.current));
+  }
+
   return (
-    <form action={onSubmit} className="stack">
+    <form ref={formRef} onSubmit={handleSubmit} className="stack">
       <input type="hidden" name="token" value={token} />
       <section className="panel stack">
         <h1>Transkripcijas tests: {name}</h1>
@@ -216,7 +229,7 @@ export function TestForm({ token, name, partADraft, partBDraft }: Props) {
         <h2>Part B</h2>
         <AudioPlayer id="part-b-speed" partLabel="Part B" src={`/audio/${token}/b`} audioRef={audioBRef} />
         <div className="helperbar">
-          {["[S1]: ", "[S2]: ", "[S3]: ", "[inaudible] ", "[unclear: ?] ", "[overlap] ", "[/overlap] "].map((item) => (
+          {["[S1]: ", "[S2]: ", "[inaudible] ", "[unclear: ?] ", "[overlap] ", "[/overlap] "].map((item) => (
             <button key={item} type="button" className="button" onClick={() => helper(item, "b")}>
               {item.trim()}
             </button>
@@ -240,6 +253,25 @@ export function TestForm({ token, name, partADraft, partBDraft }: Props) {
           {isPending ? "Submitting..." : "Submit test"}
         </button>
       </div>
+
+      {showSubmitConfirm ? (
+        <div className="modal-backdrop" role="presentation">
+          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="submit-confirm-title">
+            <h2 id="submit-confirm-title">Submit test?</h2>
+            <p>
+              Submission is final. After submitting, this test cannot be edited.
+            </p>
+            <div className="modal-actions">
+              <button type="button" className="button" onClick={() => setShowSubmitConfirm(false)} disabled={isPending}>
+                Cancel
+              </button>
+              <button type="button" className="button primary" onClick={confirmSubmit} disabled={isPending}>
+                Submit
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </form>
   );
 }
