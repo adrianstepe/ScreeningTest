@@ -19,7 +19,15 @@ function pp(value?: number) {
 
 export default async function AdminDashboard() {
   await requireAdmin();
-  const candidates = await listCandidates();
+  let candidates: Awaited<ReturnType<typeof listCandidates>> = [];
+  let loadError = false;
+
+  try {
+    candidates = await listCandidates();
+  } catch (error) {
+    loadError = true;
+    console.error("Admin dashboard candidate load failed", error);
+  }
 
   return (
     <AdminChrome>
@@ -33,6 +41,15 @@ export default async function AdminDashboard() {
             Create candidate
           </a>
         </div>
+
+        {loadError ? (
+          <div className="panel warning" role="alert">
+            <strong>Candidate data could not be loaded.</strong>
+            <p className="muted">
+              Check the production database configuration, especially `DATABASE_URL`, and run the database migrations before using the admin dashboard.
+            </p>
+          </div>
+        ) : null}
 
         <div className="table-scroll" role="region" aria-label="Candidate dashboard table" tabIndex={0}>
           <table className="candidate-table">

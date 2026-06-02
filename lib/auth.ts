@@ -1,4 +1,4 @@
-import type { NextAuthOptions } from "next-auth";
+import type { NextAuthOptions, Session } from "next-auth";
 import GoogleProvider from "next-auth/providers/google";
 import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";
@@ -30,7 +30,21 @@ export const authOptions: NextAuthOptions = {
 };
 
 export async function requireAdmin() {
-  const session = await getServerSession(authOptions);
+  let session: Session | null;
+  try {
+    session = await getServerSession(authOptions);
+  } catch (error) {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "digest" in error &&
+      String((error as { digest?: unknown }).digest).includes("DYNAMIC_SERVER_USAGE")
+    ) {
+      throw error;
+    }
+    console.error("Admin session check failed", error);
+    redirect("/admin/login?error=Configuration");
+  }
   if (!isApprovedAdmin(session?.user?.email)) redirect("/admin/login");
   return session;
 }

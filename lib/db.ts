@@ -1,7 +1,7 @@
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Pool } from "pg";
-import type { AppDatabase, Candidate, UploadedFile } from "@/lib/types";
+import type { AppDatabase, Candidate, Scores, UploadedFile } from "@/lib/types";
 import { defaultAudioFileById } from "@/lib/screeningMaterials";
 
 const dataDir = process.env.STEPE_DATA_DIR || path.join(process.cwd(), "data");
@@ -49,6 +49,98 @@ async function readJson(): Promise<AppDatabase> {
 async function writeJson(db: AppDatabase) {
   await mkdir(dataDir, { recursive: true });
   await writeFile(jsonPath, JSON.stringify(db, null, 2));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseRecord(value: unknown): Record<string, unknown> {
+  if (isRecord(value)) return value;
+  if (typeof value !== "string" || !value.trim()) return {};
+
+  try {
+    const parsed = JSON.parse(value);
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function parseArray<T>(value: unknown): T[] {
+  if (Array.isArray(value)) return value as T[];
+  if (typeof value !== "string" || !value.trim()) return [];
+
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function normalizeScorePart(value: unknown) {
+  if (!isRecord(value)) return undefined;
+  return {
+    ...value,
+    redFlags: parseArray<string>(value.redFlags)
+  };
+}
+
+function normalizeDiarizationScore(value: unknown) {
+  const record = parseRecord(value);
+  const part = normalizeScorePart(value);
+  if (!part) return undefined;
+  return {
+    ...part,
+    missingSpeakers: parseArray<string>(record.missingSpeakers),
+    extraSpeakers: parseArray<string>(record.extraSpeakers)
+  };
+}
+
+function normalizeScores(value: unknown): Scores {
+  const scores = parseRecord(value);
+  const whisperBaseline = isRecord(scores.whisperBaseline)
+    ? {
+        ...scores.whisperBaseline,
+        partA: normalizeScorePart(scores.whisperBaseline.partA),
+        partB: normalizeScorePart(scores.whisperBaseline.partB)
+      }
+    : undefined;
+  const summary = isRecord(scores.summary)
+    ? {
+        ...scores.summary,
+        issues: parseArray<string>(scores.summary.issues),
+        reason: parseArray<string>(scores.summary.reason)
+      }
+    : undefined;
+  const selfCheck = isRecord(scores.selfCheck)
+    ? {
+        ...scores.selfCheck,
+        warnings: parseArray<string>(scores.selfCheck.warnings)
+      }
+    : undefined;
+
+  return {
+    ...scores,
+    partA: normalizeScorePart(scores.partA),
+    partB: normalizeDiarizationScore(scores.partB),
+    whisperBaseline,
+    summary,
+    selfCheck
+  } as Scores;
+}
+
+function normalizeCandidate(candidate: Candidate): Candidate {
+  return {
+    ...candidate,
+    scores: normalizeScores(candidate.scores),
+    scoreHistory: parseArray(candidate.scoreHistory).map((snapshot) => {
+      if (!isRecord(snapshot)) return snapshot;
+      return { ...snapshot, scores: normalizeScores(snapshot.scores) };
+    }) as Candidate["scoreHistory"],
+    manualRedFlags: parseArray<string>(candidate.manualRedFlags)
+  };
 }
 
 export async function createDataBackupSnapshot(label = "backup") {
@@ -99,14 +191,17 @@ function rowToCandidate(row: Record<string, unknown>): Candidate {
     partBDraft: (row.part_b_draft as string | null) || undefined,
     partASubmission: (row.part_a_submission as string | null) || undefined,
     partBSubmission: (row.part_b_submission as string | null) || undefined,
-    scores: (row.scores as Candidate["scores"]) || {},
-    scoreHistory: (row.score_history as Candidate["scoreHistory"]) || [],
+    scores: normalizeScores(row.scores),
+    scoreHistory: parseArray(row.score_history).map((snapshot) => {
+      if (!isRecord(snapshot)) return snapshot;
+      return { ...snapshot, scores: normalizeScores(snapshot.scores) };
+    }) as Candidate["scoreHistory"],
     formattingScore: typeof row.formatting_score === "number" ? row.formatting_score : undefined,
     decision: (row.decision as Candidate["decision"]) || "",
     tier: (row.tier as Candidate["tier"]) || "",
     notes: (row.notes as string | null) || undefined,
     redFlags: (row.red_flags as string | null) || undefined,
-    manualRedFlags: (row.manual_red_flags as Candidate["manualRedFlags"]) || [],
+    manualRedFlags: parseArray<string>(row.manual_red_flags),
     redFlagNotes: (row.red_flag_notes as string | null) || undefined
   };
 }
@@ -127,7 +222,7 @@ export async function listCandidates() {
     const result = await pg().query("select * from candidates order by created_at desc");
     return result.rows.map(rowToCandidate);
   }
-  return (await readJson()).candidates.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return (await readJson()).candidates.map(normalizeCandidate).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export async function getCandidateByToken(token: string) {
@@ -135,7 +230,8 @@ export async function getCandidateByToken(token: string) {
     const result = await pg().query("select * from candidates where token = $1 limit 1", [token]);
     return result.rows[0] ? rowToCandidate(result.rows[0]) : undefined;
   }
-  return (await readJson()).candidates.find((candidate) => candidate.token === token);
+  const candidate = (await readJson()).candidates.find((item) => item.token === token);
+  return candidate ? normalizeCandidate(candidate) : undefined;
 }
 
 export async function getCandidateSubmissionStateByToken(token: string) {
