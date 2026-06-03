@@ -128,7 +128,11 @@ export function scoreTranscript(reference: string, candidate: string, options: S
   let refWords = normalize(stripSpeakerLabels(reference), options.stripTags).split(" ").filter(Boolean);
   let candidateWords = normalize(stripSpeakerLabels(candidate), options.stripTags).split(" ").filter(Boolean);
 
-  if (options.ignoreFillers) {
+  // Fillers are ignored by default so every grade (past and future, Part A and Part B,
+  // and the Whisper baselines) uses the same rule and candidates stay comparable.
+  // Pass { ignoreFillers: false } only when you explicitly want fillers counted.
+  const ignoreFillers = options.ignoreFillers ?? true;
+  if (ignoreFillers) {
     refWords = refWords.filter((word) => !fillers.has(word));
     candidateWords = candidateWords.filter((word) => !fillers.has(word));
   }

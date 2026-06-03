@@ -3,7 +3,7 @@ import path from "node:path";
 import type { UploadedFile } from "@/lib/types";
 
 const audioDir = path.join(process.cwd(), "screening", "Audio");
-const adjudicatedKeyUpdatedAt = "2026-06-02T00:00:00.000Z";
+const adjudicatedKeyUpdatedAt = "2026-06-03T00:00:00.000Z";
 
 export const screeningMaterialPaths = {
   partAAudio: path.join(audioDir, "PartA.mp3"),
@@ -16,9 +16,9 @@ export const screeningMaterialPaths = {
 
 export const defaultKeyMetadata = {
   keyStatus: "Adjudicated key",
-  keyVersion: "adjudicated-2026-06-02",
+  keyVersion: "adjudicated-2026-06-03",
   keyUpdatedAt: adjudicatedKeyUpdatedAt,
-  keyNotes: "Adjudicated answer keys from PartA_TFinal.txt and PartB_TFinal.txt.",
+  keyNotes: "Adjudicated answer keys from PartA_TFinal.txt and PartB_TFinal.txt. Part B key corrected 2026-06-03 (9 fixes). Grading ignores fillers by default for both parts.",
   keyUncertainSections: ""
 } as const;
 
