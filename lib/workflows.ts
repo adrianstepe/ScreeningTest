@@ -5,6 +5,12 @@ import type { Candidate, PartScore, ScoreImprovement, Scores } from "@/lib/types
 const LOW_IMPROVEMENT_THRESHOLD = 1.5;
 const RAW_DRAFT_SIMILARITY_THRESHOLD = 98.5;
 
+export const LOW_IMPROVEMENT_NOTE =
+  "Low measured improvement over the Whisper baseline (informational only — not a red flag). " +
+  "The answer key is verbatim-with-fillers, so a clean, correctly hand-corrected transcript can " +
+  "legitimately show a near-zero delta versus Whisper. Judge this candidate on absolute WER/CER and " +
+  "the formatting rubric, not on the delta-vs-Whisper.";
+
 function roundMetric(value: number) {
   return Number(value.toFixed(2));
 }
@@ -20,24 +26,37 @@ function originalWhisperDraft(candidate: Candidate, part: "a" | "b") {
   return "";
 }
 
-function addImprovementFlags(score: PartScore, improvement: ScoreImprovement) {
-  const flags = [...score.redFlags];
-  if (improvement.werPercentagePoints <= LOW_IMPROVEMENT_THRESHOLD && improvement.cerPercentagePoints <= LOW_IMPROVEMENT_THRESHOLD) {
-    flags.push("Low measured improvement from Whisper. Review manually before treating this as a red flag.");
-  }
+// Splits the Whisper comparison into (a) a genuine red flag and (b) an informational note.
+//   Red flag  — the submission is a near-verbatim copy of the Whisper draft AND still carries
+//               likely-uncorrected ASR errors: an uncorrected machine dump, a real reject signal
+//               (matches the "raw-ASR dump" auto-reject in screening_test_instructions.md).
+//   Note only — a small WER/CER delta over Whisper. This is NOT a defect: a correct, clean
+//               transcript graded against the verbatim-with-fillers key can show ~0pp gain, which
+//               roughly cancels real gains. Low delta must therefore never drive the suggested
+//               status; absolute WER + the formatting rubric are the decision drivers.
+function improvementSignals(score: PartScore, improvement: ScoreImprovement) {
+  const redFlags: string[] = [];
+  const notes: string[] = [];
   if (improvement.draftSimilarity >= RAW_DRAFT_SIMILARITY_THRESHOLD && score.wer > 8 && score.cer > 4) {
-    flags.push("Candidate output is nearly identical to Whisper and still has likely uncorrected ASR errors");
+    redFlags.push("Candidate output is nearly identical to Whisper and still has likely uncorrected ASR errors");
   }
-  return Array.from(new Set(flags));
+  if (improvement.werPercentagePoints <= LOW_IMPROVEMENT_THRESHOLD && improvement.cerPercentagePoints <= LOW_IMPROVEMENT_THRESHOLD) {
+    notes.push(LOW_IMPROVEMENT_NOTE);
+  }
+  return { redFlags, notes };
 }
 
-function compareWithWhisperDraft(score: PartScore, baseline: PartScore, draft: string, submission: string, stripTags = false) {
-  const improvement = {
+function compareWithWhisperDraft(score: PartScore, baseline: PartScore, draft: string, submission: string, stripTags = false): ScoreImprovement {
+  const improvement: ScoreImprovement = {
     werPercentagePoints: roundMetric(baseline.wer - score.wer),
     cerPercentagePoints: roundMetric(baseline.cer - score.cer),
     draftSimilarity: transcriptSimilarity(draft, submission, { stripTags })
   };
-  score.redFlags = addImprovementFlags(score, improvement);
+  const { redFlags, notes } = improvementSignals(score, improvement);
+  // Only genuine red flags are merged into score.redFlags, which feeds the suggested status.
+  // The low-improvement signal stays out of red flags and rides along as an informational note.
+  if (redFlags.length) score.redFlags = Array.from(new Set([...score.redFlags, ...redFlags]));
+  if (notes.length) improvement.note = notes.join(" ");
   return improvement;
 }
 
@@ -104,9 +123,12 @@ function summarizeScores(scores: Candidate["scores"]) {
     !scores.whisperBaseline?.partA ||
     !scores.whisperBaseline?.partB;
 
-  if (redFlags.some((flag) => /Low measured improvement from Whisper/i.test(flag))) {
-    reason.push("Low improvement from Whisper is only a warning.");
-  }
+  // Improvement-over-Whisper is informational only: surface its note as a reason, never as an
+  // issue or a status driver. A candidate with passing absolute WER is never flagged on low delta.
+  const improvementNotes = [scores.improvement?.partA?.note, scores.improvement?.partB?.note].filter(
+    (note): note is string => Boolean(note)
+  );
+  if (improvementNotes.length) reason.push(...improvementNotes);
   if (scores.partB.speakerSequenceAccuracy < 100 || scores.partB.possibleMergedTurns > 0) {
     reason.push("Review speaker turns before making a final diarization decision.");
   }

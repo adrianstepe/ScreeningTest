@@ -46,6 +46,9 @@ export type ScoreImprovement = {
   werPercentagePoints: number;
   cerPercentagePoints: number;
   draftSimilarity: number;
+  // Informational only. Holds the "low measured improvement over Whisper" message when it
+  // applies. This is NOT a red flag and never drives the suggested status (see workflows.ts).
+  note?: string;
 };
 
 export type Scores = {
