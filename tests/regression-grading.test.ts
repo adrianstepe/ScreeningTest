@@ -4,13 +4,14 @@
  * Defect #1 — "False low-improvement red flag." A strong candidate (clean, correctly
  *   hand-corrected) graded against the verbatim-with-fillers answer key shows ~0pp improvement
  *   over the Whisper baseline and used to be auto-flagged "Needs Manual Review / Low measured
- *   improvement." Models the real "Estere"/Lauris case (Part A WER 11.28%, ~0pp improvement,
- *   100% speaker accuracy). After the fix, low-improvement is informational only and never drives
- *   the suggested status; absolute WER (on a filler-consistent basis) is the decision driver.
+ *   improvement." Models the real Lauris case (Part A WER 11.28%, ~0pp improvement, 100% speaker
+ *   accuracy). After the fix, low-improvement is informational only and never drives the suggested
+ *   status; absolute WER (on a filler-consistent basis) is the decision driver.
  *
- * Defect #4 / key under-segmentation — the "very few speaker turns for its length" signal is a
- *   KEY-quality warning, not a candidate red flag. A candidate with 100% speaker accuracy must not
- *   be dinged for the key being under-segmented; the warning belongs in selfCheck, not partB.redFlags.
+ * Defect #4 / key structure — a structurally valid long two-speaker / two-turn key (each speaker
+ *   taking one long turn, e.g. a debate clip) must never produce a speaker-turn red flag against
+ *   the candidate, and the removed "very few speaker turns" heuristic must not fire anywhere. A
+ *   candidate with 100% speaker accuracy is judged on accuracy, not on the key's turn structure.
  */
 import assert from "node:assert/strict";
 import type { Candidate } from "@/lib/types";
@@ -43,8 +44,8 @@ const improvementFlag = /improvement|nearly identical to Whisper/i;
 // The key carries non-lexical fillers ("mm", "ē"); the candidate writes clean. With the shared
 // filler-ignoring normalization, Part A WER is a passing 7.69% and the delta vs Whisper is 0pp.
 // ---------------------------------------------------------------------------
-const estereLike = candidate({
-  name: "EstereLike",
+const lauris = candidate({
+  name: "Lauris",
   partAKey: "Ziemā mm mēs sagatavojam malku ē un nodrošinām siltumu savai mājai un arī garāžai obligāti.",
   partASubmission: "Ziemā mēs sagatavojam malku un nodrošinām siltumu savai mājai un arī garāžā obligāti.",
   partAWhisperDraft: "Ziemā mēs sagatavojam malku un nodrošinam siltumu savai mājai un arī garāžai obligāti.",
@@ -53,7 +54,7 @@ const estereLike = candidate({
   partBWhisperDraft: "[S1]: kaut kas pavisam cits šeit.\n[S2]: vēl kaut kas atšķirīgs te."
 });
 
-const e = calculateCandidateScores(estereLike);
+const e = calculateCandidateScores(lauris);
 
 // Filler-consistent absolute WER: the key's "mm"/"ē" are dropped from BOTH sides, so a clean
 // candidate is NOT penalized for omitting them. WER lands in the passing band, not the ~20% it
@@ -79,38 +80,41 @@ assert.equal(e.summary?.overall, "Auto Pass", "must not be auto-flagged purely o
 assert.ok((e.summary?.reason ?? []).includes(LOW_IMPROVEMENT_NOTE), "note is shown to the operator");
 
 // ---------------------------------------------------------------------------
-// Defect #4 / key under-segmentation — long 2-turn / 2-speaker key (>80 words).
-// The under-segmentation signal is a KEY warning (selfCheck), not a candidate red flag, and a
-// candidate with 100% speaker accuracy is not pushed to manual review because of it.
+// Defect #4 / key structure — a structurally valid long 2-speaker / 2-turn key (>80 words), e.g.
+// two monologues in a debate clip (this is the shape of the real, audio-confirmed Part B key).
+// It must NOT produce any speaker-turn red flag against the candidate, the removed "very few
+// speaker turns" heuristic must not fire anywhere, and a 100%-speaker candidate stays Auto Pass.
 // ---------------------------------------------------------------------------
 const longTurn1 =
   "Mēs uzsveram cik svarīgi ir attīstīt dažādas infrastruktūras piemēram gāzes pārvades tīklus un atgāzošanas stacijas visā reģionā jo tas nodrošina drošību un stabilitāti ilgtermiņā un palīdz dalībvalstīm sasniegt kopējos enerģētikas mērķus arī tad kad apstākļi ir sarežģīti un tirgus svārstās diezgan strauji katru gadu.";
 const longTurn2 =
   "Tagad es aicinu otro runātāju izteikties par šo jautājumu un viņš mums pastāstīs par tīklu piekļuves nosacījumiem un par to kā jaunie noteikumi ietekmēs patērētājus un uzņēmumus visā Eiropā kā arī par to kādas izmaiņas vēl ir gaidāmas tuvākajā nākotnē saskaņā ar pieņemto paketi.";
-const underSegmentedKey = `[S1]: ${longTurn1}\n[S2]: ${longTurn2}`;
+const twoMonologueKey = `[S1]: ${longTurn1}\n[S2]: ${longTurn2}`;
 
 const perfectSpeakers = candidate({
   name: "PerfectSpeakers",
   partAKey: "Šis ir īss tīrs tests ar pareizām garumzīmēm un diakritiku.",
   partASubmission: "Šis ir īss tīrs tests ar pareizām garumzīmēm un diakritiku.",
   partAWhisperDraft: "sis ir iss tests bez garumzimem un kaut ko cits",
-  partBKey: underSegmentedKey,
-  partBSubmission: underSegmentedKey,
+  partBKey: twoMonologueKey,
+  partBSubmission: twoMonologueKey,
   partBWhisperDraft: "[S1]: pavisam cits teksts šeit.\n[S2]: vēl atšķirīgs teksts te."
 });
 
 const p = calculateCandidateScores(perfectSpeakers);
 
 assert.equal(p.partB?.speakerSequenceAccuracy, 100);
-const underSegmentedRe = /very few speaker turns|under-segmented/i;
+const turnHeuristicRe = /very few speaker turns|under-segment/i;
+// The weak turn-count heuristic is gone: it must not appear as a candidate red flag...
 assert.ok(
-  (p.selfCheck?.warnings ?? []).some((w) => underSegmentedRe.test(w)),
-  "key under-segmentation is surfaced as a KEY warning"
+  !(p.partB?.redFlags ?? []).some((f) => turnHeuristicRe.test(f)),
+  "key turn structure is never a candidate red flag"
 );
+// ...nor as a key self-check warning (it false-alarmed on the audio-confirmed key, so it was removed).
 assert.ok(
-  !(p.partB?.redFlags ?? []).some((f) => underSegmentedRe.test(f)),
-  "key under-segmentation is NOT a candidate red flag"
+  !(p.selfCheck?.warnings ?? []).some((w) => turnHeuristicRe.test(w)),
+  "the removed under-segmentation heuristic no longer fires on a valid key"
 );
-assert.equal(p.summary?.overall, "Auto Pass", "100% speaker accuracy is not dinged by a key-quality warning");
+assert.equal(p.summary?.overall, "Auto Pass", "100% speaker accuracy on a valid key stays Auto Pass");
 
 console.log("Regression grading tests passed.");
