@@ -182,9 +182,9 @@ export function scoreDiarization(reference: string, candidate: string, options: 
   if (candidateSpeakerCount < referenceSpeakerCount) redFlags.push("Candidate found fewer speakers than the reference");
   if (candidateSpeakerCount > referenceSpeakerCount) redFlags.push("Candidate over-split speakers");
   if (possibleMergedTurns > 0) redFlags.push("Possible merged speaker turn");
-  if (refSeq.length <= referenceSpeakerCount && wordCount(stripSpeakerLabels(reference)) > 80) {
-    redFlags.push("Reference key has very few speaker turns for its length; review diarization manually");
-  }
+  // NOTE: the "very few speaker turns for its length" check is a KEY-quality signal, not a
+  // candidate defect, so it lives in selfCheck() (surfaced as a key warning) — never here, where
+  // it would wrongly attach to a candidate's red flags and force their status to manual review.
 
   return {
     ...base,
@@ -207,6 +207,13 @@ export function selfCheck(partAKey: string, partBKey: string) {
   if (partA.wer !== 0) warnings.push("Part A key does not score 0% WER against itself");
   if (partB.wer !== 0) warnings.push("Part B key does not score 0% WER against itself");
   if (partB.speakerSequenceAccuracy !== 100) warnings.push("Part B key does not score 100% speaker sequence accuracy against itself");
+  // Key-quality (NOT candidate) signal: a long Part B key that has only as many turns as it has
+  // distinct speakers is likely under-segmented (e.g. two speakers merged into one turn). Surface
+  // it here so the operator reviews/fixes the KEY against the audio, instead of charging it to
+  // every candidate's red flags.
+  if (partB.referenceTurnCount <= partB.referenceSpeakerCount && wordCount(stripSpeakerLabels(partBKey)) > 80) {
+    warnings.push("Part B key has very few speaker turns for its length; the key may be under-segmented — review its diarization against the audio.");
+  }
   return {
     partAOk: partA.wer === 0,
     partBTextOk: partB.wer === 0,
