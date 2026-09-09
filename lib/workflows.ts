@@ -1,6 +1,7 @@
 import { getCandidateByToken, saveCandidate } from "@/lib/db";
 import { scoreDiarization, scoreTranscript, selfCheck, transcriptSimilarity } from "@/lib/scoring";
 import type { Candidate, PartScore, ScoreImprovement, Scores } from "@/lib/types";
+import { ValidationError, parseOrThrow, submissionSchema } from "@/lib/validation";
 
 const LOW_IMPROVEMENT_THRESHOLD = 1.5;
 const RAW_DRAFT_SIMILARITY_THRESHOLD = 98.5;
@@ -205,14 +206,32 @@ export function calculateCandidateScores(candidate: Candidate) {
   return scores;
 }
 
+/** True once a candidate's optional deadline has elapsed. */
+export function isPastDeadline(candidate: Pick<Candidate, "deadlineAt">, now = Date.now()) {
+  if (!candidate.deadlineAt) return false;
+  const deadline = Date.parse(candidate.deadlineAt);
+  return Number.isFinite(deadline) && now > deadline;
+}
+
+/**
+ * Server-side gate for every candidate write. The UI hides the form after submission and
+ * past the deadline, but the server action and the draft endpoint are directly callable
+ * by anyone holding the link, so the rules have to be enforced here too.
+ */
+export function assertCandidateCanWrite(candidate: Candidate) {
+  if (candidate.submittedAt) throw new ValidationError("This test has already been submitted and can no longer be changed.");
+  if (isPastDeadline(candidate)) throw new ValidationError("The deadline for this test has passed.");
+}
+
 export async function recordCandidateSubmission(token: string, partA: string, partB: string) {
   const candidate = await getCandidateByToken(token);
-  if (!candidate) throw new Error("Invalid test link");
-  if (!partA.trim() || !partB.trim()) throw new Error("Both parts are required");
+  if (!candidate) throw new ValidationError("Invalid test link");
+  assertCandidateCanWrite(candidate);
+  const parsed = parseOrThrow(submissionSchema, { partA, partB });
 
   const now = new Date().toISOString();
-  candidate.partASubmission = partA.trim();
-  candidate.partBSubmission = partB.trim();
+  candidate.partASubmission = parsed.partA;
+  candidate.partBSubmission = parsed.partB;
   candidate.partADraft = candidate.partASubmission;
   candidate.partBDraft = candidate.partBSubmission;
   candidate.submittedAt = now;

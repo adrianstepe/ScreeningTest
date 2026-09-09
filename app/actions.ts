@@ -2,28 +2,56 @@
 
 import { randomBytes, randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { requireAdmin } from "@/lib/auth";
 import { createDataBackupSnapshot, deleteCandidate, getCandidateByToken, saveCandidate, saveFile } from "@/lib/db";
 import { selfCheck } from "@/lib/scoring";
 import { defaultAudioFiles, defaultKeyMetadata, loadScreeningTextDefaults } from "@/lib/screeningMaterials";
 import { storeAudio } from "@/lib/storage";
+import { checkRateLimit } from "@/lib/rateLimit";
 import { calculateCandidateScores, markScoresStale, recordCandidateSubmission, snapshotCurrentScores } from "@/lib/workflows";
-import type { Candidate, CandidateStatus, Decision, Tier } from "@/lib/types";
+import type { Candidate } from "@/lib/types";
+import {
+  ValidationError,
+  candidateCreateSchema,
+  keyUpdateSchema,
+  limits,
+  parseOrThrow,
+  reviewSchema,
+  safeErrorMessage,
+  statusSchema,
+  tokenSchema
+} from "@/lib/validation";
 
 export type CreateCandidateState = {
   error?: string;
 } | null;
 
 async function textFromFormValue(value: FormDataEntryValue | null) {
-  if (value instanceof File && value.size > 0) return value.text();
+  // Uploaded key/draft files are read into memory, so cap them before calling .text().
+  if (value instanceof File && value.size > 0) {
+    if (value.size > limits.answerKey) throw new ValidationError("Uploaded text file is too large");
+    return value.text();
+  }
   return typeof value === "string" ? value : "";
 }
 
-function requiredString(formData: FormData, key: string) {
+function optionalString(formData: FormData, key: string) {
   const value = formData.get(key);
-  if (typeof value !== "string" || !value.trim()) throw new Error(`${key} is required`);
-  return value.trim();
+  return typeof value === "string" ? value : "";
+}
+
+/** Every action is addressed by candidate token; validate its shape before any lookup. */
+function tokenFrom(formData: FormData) {
+  return parseOrThrow(tokenSchema, optionalString(formData, "token").trim());
+}
+
+/** Loads a candidate for an admin action, or fails with a user-safe message. */
+async function requireCandidate(token: string) {
+  const candidate = await getCandidateByToken(token);
+  if (!candidate) throw new ValidationError("Candidate not found");
+  return candidate;
 }
 
 async function uploadAudio(formData: FormData, key: string) {
@@ -48,27 +76,34 @@ export async function createCandidate(_: CreateCandidateState, formData: FormDat
   let token = "";
 
   try {
-    const partAKey = (await textFromFormValue(formData.get("partAKeyFile"))) || requiredString(formData, "partAKey");
-    const partBKey = (await textFromFormValue(formData.get("partBKeyFile"))) || requiredString(formData, "partBKey");
-    const partADraft = (await textFromFormValue(formData.get("partADraftFile"))) || ((formData.get("partADraft") as string | null)?.trim() || undefined);
-    const partBDraft = (await textFromFormValue(formData.get("partBDraftFile"))) || ((formData.get("partBDraft") as string | null)?.trim() || undefined);
+    const input = parseOrThrow(candidateCreateSchema, {
+      name: optionalString(formData, "name"),
+      email: optionalString(formData, "email"),
+      deadlineAt: optionalString(formData, "deadlineAt"),
+      partAKey: (await textFromFormValue(formData.get("partAKeyFile"))) || optionalString(formData, "partAKey"),
+      partBKey: (await textFromFormValue(formData.get("partBKeyFile"))) || optionalString(formData, "partBKey"),
+      partADraft: (await textFromFormValue(formData.get("partADraftFile"))) || optionalString(formData, "partADraft").trim(),
+      partBDraft: (await textFromFormValue(formData.get("partBDraftFile"))) || optionalString(formData, "partBDraft").trim()
+    });
+    const partADraft = input.partADraft || undefined;
+    const partBDraft = input.partBDraft || undefined;
     const partAAudioFileId = await uploadAudioOrDefault(formData, "partAAudio", "partA");
     const partBAudioFileId = await uploadAudioOrDefault(formData, "partBAudio", "partB");
-    if (!partAAudioFileId || !partBAudioFileId) throw new Error("Both audio files are required");
+    if (!partAAudioFileId || !partBAudioFileId) throw new ValidationError("Both audio files are required");
 
     const now = new Date().toISOString();
     const candidate: Candidate = {
       id: randomUUID(),
       token: randomBytes(32).toString("hex"),
-      name: requiredString(formData, "name"),
-      email: requiredString(formData, "email"),
+      name: input.name,
+      email: input.email,
       status: "Created",
-      deadlineAt: (formData.get("deadlineAt") as string | null) || undefined,
+      deadlineAt: input.deadlineAt,
       createdAt: now,
       partAAudioFileId,
       partBAudioFileId,
-      partAKey,
-      partBKey,
+      partAKey: input.partAKey,
+      partBKey: input.partBKey,
       keyStatus: defaultKeyMetadata.keyStatus,
       keyVersion: defaultKeyMetadata.keyVersion,
       keyUpdatedAt: defaultKeyMetadata.keyUpdatedAt,
@@ -78,7 +113,7 @@ export async function createCandidate(_: CreateCandidateState, formData: FormDat
       partBWhisperDraft: partBDraft,
       partADraft,
       partBDraft,
-      scores: { selfCheck: selfCheck(partAKey, partBKey) },
+      scores: { selfCheck: selfCheck(input.partAKey, input.partBKey) },
       decision: "",
       tier: ""
     };
@@ -87,8 +122,9 @@ export async function createCandidate(_: CreateCandidateState, formData: FormDat
     token = candidate.token;
   } catch (error) {
     console.error("createCandidate failed", error);
+    // Never echo internal error text (DB URLs, bucket names, fs paths) to the browser.
     return {
-      error: error instanceof Error ? error.message : "Could not create the candidate link. Check server configuration and try again."
+      error: safeErrorMessage(error, "Could not create the candidate link. Check server configuration and try again.")
     };
   }
 
@@ -97,22 +133,27 @@ export async function createCandidate(_: CreateCandidateState, formData: FormDat
 }
 
 export async function submitCandidate(formData: FormData) {
-  const token = requiredString(formData, "token");
-  const candidate = await getCandidateByToken(token);
-  if (!candidate) throw new Error("Invalid test link");
+  const token = tokenFrom(formData);
 
-  const partASubmission = requiredString(formData, "partA");
-  const partBSubmission = requiredString(formData, "partB");
-  await recordCandidateSubmission(candidate.token, partASubmission, partBSubmission);
+  // Public action: it inherits the large serverActions body limit needed for admin audio
+  // uploads, so throttle it per token and per client before doing any work.
+  const requestHeaders = await headers();
+  const clientIp = (requestHeaders.get("x-forwarded-for")?.split(",")[0] || requestHeaders.get("x-real-ip") || "unknown").trim().slice(0, 64);
+  if (!checkRateLimit(`submit:${token}`, 10, 60_000) || !checkRateLimit(`submit-ip:${clientIp}`, 30, 60_000)) {
+    throw new ValidationError("Too many submission attempts. Wait a moment and try again.");
+  }
+
+  // recordCandidateSubmission re-loads the candidate and enforces the deadline, the
+  // single-submission rule and the length limits.
+  await recordCandidateSubmission(token, optionalString(formData, "partA"), optionalString(formData, "partB"));
   revalidatePath(`/test/${token}`);
   redirect(`/test/${token}/submitted`);
 }
 
 export async function rerunScoring(formData: FormData) {
   await requireAdmin();
-  const token = requiredString(formData, "token");
-  const candidate = await getCandidateByToken(token);
-  if (!candidate) throw new Error("Candidate not found");
+  const token = tokenFrom(formData);
+  const candidate = await requireCandidate(token);
   snapshotCurrentScores(candidate, "Manual scoring rerun");
   candidate.scores = calculateCandidateScores(candidate);
   await saveCandidate(candidate);
@@ -121,10 +162,11 @@ export async function rerunScoring(formData: FormData) {
 
 export async function regradeWithLatestKeys(formData: FormData) {
   await requireAdmin();
-  const token = requiredString(formData, "token");
-  const candidate = await getCandidateByToken(token);
-  if (!candidate) throw new Error("Candidate not found");
-  await createDataBackupSnapshot(`before-regrade-${candidate.token}`);
+  const token = tokenFrom(formData);
+  const candidate = await requireCandidate(token);
+  // Label the snapshot with the internal id, not the live candidate token: backup
+  // filenames are long-lived on disk and must not carry the test credential.
+  await createDataBackupSnapshot(`before-regrade-${candidate.id}`);
   const defaults = await loadScreeningTextDefaults();
   snapshotCurrentScores(candidate, "Regraded with latest adjudicated keys");
   candidate.partAKey = defaults.partAKey;
@@ -142,17 +184,24 @@ export async function regradeWithLatestKeys(formData: FormData) {
 
 export async function updateKeys(formData: FormData) {
   await requireAdmin();
-  const token = requiredString(formData, "token");
-  const candidate = await getCandidateByToken(token);
-  if (!candidate) throw new Error("Candidate not found");
-  await createDataBackupSnapshot(`before-key-update-${candidate.token}`);
-  candidate.partAKey = (await textFromFormValue(formData.get("partAKeyFile"))) || requiredString(formData, "partAKey");
-  candidate.partBKey = (await textFromFormValue(formData.get("partBKeyFile"))) || requiredString(formData, "partBKey");
-  candidate.keyStatus = ((formData.get("keyStatus") as Candidate["keyStatus"] | null) || "Adjudicated key") as Candidate["keyStatus"];
-  candidate.keyVersion = requiredString(formData, "keyVersion");
+  const token = tokenFrom(formData);
+  const candidate = await requireCandidate(token);
+  const input = parseOrThrow(keyUpdateSchema, {
+    partAKey: (await textFromFormValue(formData.get("partAKeyFile"))) || optionalString(formData, "partAKey"),
+    partBKey: (await textFromFormValue(formData.get("partBKeyFile"))) || optionalString(formData, "partBKey"),
+    keyStatus: optionalString(formData, "keyStatus") || "Adjudicated key",
+    keyVersion: optionalString(formData, "keyVersion"),
+    keyNotes: optionalString(formData, "keyNotes"),
+    keyUncertainSections: optionalString(formData, "keyUncertainSections")
+  });
+  await createDataBackupSnapshot(`before-key-update-${candidate.id}`);
+  candidate.partAKey = input.partAKey;
+  candidate.partBKey = input.partBKey;
+  candidate.keyStatus = input.keyStatus;
+  candidate.keyVersion = input.keyVersion;
   candidate.keyUpdatedAt = new Date().toISOString();
-  candidate.keyNotes = (formData.get("keyNotes") as string | null) || "";
-  candidate.keyUncertainSections = (formData.get("keyUncertainSections") as string | null) || "";
+  candidate.keyNotes = input.keyNotes;
+  candidate.keyUncertainSections = input.keyUncertainSections;
   if (candidate.submittedAt) markScoresStale(candidate, "Answer key edited");
   else candidate.scores = { ...candidate.scores, selfCheck: selfCheck(candidate.partAKey, candidate.partBKey), keyVersion: candidate.keyVersion };
   await saveCandidate(candidate);
@@ -162,21 +211,26 @@ export async function updateKeys(formData: FormData) {
 
 export async function updateReview(formData: FormData) {
   await requireAdmin();
-  const token = requiredString(formData, "token");
-  const candidate = await getCandidateByToken(token);
-  if (!candidate) throw new Error("Candidate not found");
+  const token = tokenFrom(formData);
+  const candidate = await requireCandidate(token);
 
-  const formattingRaw = formData.get("formattingScore");
-  const formattingScore = typeof formattingRaw === "string" && formattingRaw !== "" ? Number(formattingRaw) : undefined;
-  if (formattingScore !== undefined && (formattingScore < 0 || formattingScore > 10)) throw new Error("Formatting score must be 0-10");
+  const input = parseOrThrow(reviewSchema, {
+    formattingScore: optionalString(formData, "formattingScore"),
+    decision: optionalString(formData, "decision"),
+    tier: optionalString(formData, "tier"),
+    notes: optionalString(formData, "notes"),
+    redFlagNotes: optionalString(formData, "redFlagNotes"),
+    redFlags: optionalString(formData, "redFlags"),
+    manualRedFlags: formData.getAll("manualRedFlags").filter((value): value is string => typeof value === "string")
+  });
 
-  candidate.formattingScore = formattingScore;
-  candidate.decision = ((formData.get("decision") as Decision) || "") as Decision;
-  candidate.tier = ((formData.get("tier") as Tier) || "") as Tier;
-  candidate.notes = (formData.get("notes") as string | null) || "";
-  candidate.manualRedFlags = formData.getAll("manualRedFlags").filter((value): value is string => typeof value === "string");
-  candidate.redFlagNotes = (formData.get("redFlagNotes") as string | null) || "";
-  candidate.redFlags = (formData.get("redFlags") as string | null) || "";
+  candidate.formattingScore = input.formattingScore;
+  candidate.decision = input.decision;
+  candidate.tier = input.tier;
+  candidate.notes = input.notes;
+  candidate.manualRedFlags = input.manualRedFlags;
+  candidate.redFlagNotes = input.redFlagNotes;
+  candidate.redFlags = input.redFlags;
   candidate.reviewedAt = new Date().toISOString();
   candidate.status = candidate.decision === "Manual Pass" ? "Passed" : candidate.decision === "Manual Reject" ? "Rejected" : "Reviewed";
   await saveCandidate(candidate);
@@ -186,10 +240,9 @@ export async function updateReview(formData: FormData) {
 
 export async function setCandidateStatus(formData: FormData) {
   await requireAdmin();
-  const token = requiredString(formData, "token");
-  const status = requiredString(formData, "status") as CandidateStatus;
-  const candidate = await getCandidateByToken(token);
-  if (!candidate) throw new Error("Candidate not found");
+  const token = tokenFrom(formData);
+  const status = parseOrThrow(statusSchema, optionalString(formData, "status").trim());
+  const candidate = await requireCandidate(token);
   candidate.status = status;
   if (["Reviewed", "Rejected", "Passed"].includes(status)) candidate.reviewedAt = new Date().toISOString();
   await saveCandidate(candidate);
@@ -199,9 +252,8 @@ export async function setCandidateStatus(formData: FormData) {
 
 export async function deleteCandidateAction(formData: FormData) {
   await requireAdmin();
-  const token = requiredString(formData, "token");
-  const candidate = await getCandidateByToken(token);
-  if (!candidate) throw new Error("Candidate not found");
+  const token = tokenFrom(formData);
+  const candidate = await requireCandidate(token);
   await deleteCandidate(candidate.id);
   revalidatePath("/admin");
   redirect("/admin");
