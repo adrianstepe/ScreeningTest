@@ -1,11 +1,14 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { getCandidateByToken } from "@/lib/db";
+import { tokenSchema } from "@/lib/validation";
 
 export async function GET(_: Request, { params }: { params: Promise<{ token: string }> }) {
   await requireAdmin();
-  const { token } = await params;
-  const candidate = await getCandidateByToken(token);
+  const { token: rawToken } = await params;
+  const parsedToken = tokenSchema.safeParse(rawToken);
+  if (!parsedToken.success) return new NextResponse("Not found", { status: 404 });
+  const candidate = await getCandidateByToken(parsedToken.data);
   if (!candidate) return new NextResponse("Not found", { status: 404 });
 
   const body = [
@@ -34,10 +37,14 @@ export async function GET(_: Request, { params }: { params: Promise<{ token: str
     `Red flags: ${candidate.redFlags || ""}`
   ].join("\n");
 
+  // This export contains candidate PII and full submissions: never cache it, never let a
+  // browser sniff it into an active content type.
   return new NextResponse(body, {
     headers: {
       "content-type": "text/plain; charset=utf-8",
-      "content-disposition": `attachment; filename="${candidate.name.replace(/[^a-z0-9_-]/gi, "_")}-transcripts.txt"`
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-store",
+      "content-disposition": `attachment; filename="${candidate.name.replace(/[^a-z0-9_-]/gi, "_").slice(0, 100) || "candidate"}-transcripts.txt"`
     }
   });
 }

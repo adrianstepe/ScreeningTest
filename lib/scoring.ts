@@ -182,9 +182,12 @@ export function scoreDiarization(reference: string, candidate: string, options: 
   if (candidateSpeakerCount < referenceSpeakerCount) redFlags.push("Candidate found fewer speakers than the reference");
   if (candidateSpeakerCount > referenceSpeakerCount) redFlags.push("Candidate over-split speakers");
   if (possibleMergedTurns > 0) redFlags.push("Possible merged speaker turn");
-  if (refSeq.length <= referenceSpeakerCount && wordCount(stripSpeakerLabels(reference)) > 80) {
-    redFlags.push("Reference key has very few speaker turns for its length; review diarization manually");
-  }
+  // NOTE: there is deliberately no "very few speaker turns for its length" heuristic here. It is a
+  // KEY-quality guess, not a candidate defect, and it cannot tell a valid two-monologue key (N
+  // speakers each taking one long turn — e.g. a debate clip) from a genuinely under-segmented one
+  // without the audio. It produced a confirmed false positive on the adjudicated Part B key, so it
+  // is not used at all. Real diarization problems are still caught above (missing/extra speakers,
+  // over-split, merged turns) and by speaker-sequence accuracy — none of which depend on this guess.
 
   return {
     ...base,

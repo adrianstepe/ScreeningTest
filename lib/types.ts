@@ -8,10 +8,14 @@ export const statuses = [
   "Passed"
 ] as const;
 
+export const decisions = ["", "Manual Pass", "Manual Reject", "Needs second review", "Regrade after key update"] as const;
+export const tiers = ["", "A", "B", "Reject", "Hold"] as const;
+export const keyStatuses = ["Draft key", "Adjudicated key"] as const;
+
 export type CandidateStatus = (typeof statuses)[number];
-export type Decision = "" | "Manual Pass" | "Manual Reject" | "Needs second review" | "Regrade after key update";
-export type Tier = "" | "A" | "B" | "Reject" | "Hold";
-export type KeyStatus = "Draft key" | "Adjudicated key";
+export type Decision = (typeof decisions)[number];
+export type Tier = (typeof tiers)[number];
+export type KeyStatus = (typeof keyStatuses)[number];
 
 export type UploadedFile = {
   id: string;
@@ -46,6 +50,9 @@ export type ScoreImprovement = {
   werPercentagePoints: number;
   cerPercentagePoints: number;
   draftSimilarity: number;
+  // Informational only. Holds the "low measured improvement over Whisper" message when it
+  // applies. This is NOT a red flag and never drives the suggested status (see workflows.ts).
+  note?: string;
 };
 
 export type Scores = {
